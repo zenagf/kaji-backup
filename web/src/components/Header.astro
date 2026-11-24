@@ -8,7 +8,7 @@ const downloading = Astro.url.pathname.replace(/\/$/, '') === '/download';
   <nav aria-label="Main navigation">
     <a class="how-link" href="/#how-it-works">How it works</a>
     <a href={site.github}>GitHub</a>
-    <a class="nav-download" href="/download" aria-current={downloading ? 'page' : undefined}>Download</a>
+    <a class="nav-download" href="/download" data-download-notice aria-current={downloading ? 'page' : undefined}>Download</a>
   </nav>
 </header>
 <style>

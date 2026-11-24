@@ -2,7 +2,7 @@
 
 **Steer your screen hands-free.**
 
-[Website](https://kaji.henix.my.id) · [Releases](https://github.com/justhenix/kaji/releases)
+[Website](https://kaji.henix.my.id) · [Try Kaji](https://x.com/heni0x)
 
 ## Identity
 

@@ -129,81 +129,31 @@ await check('document formatting tools stay beside the font selector', async () 
     expect(geometry.target.right).toBeLessThanOrEqual(geometry.bounds.right);
   }
 });
-for (const width of [1440, 390]) {
-  await check(`installation demonstration sequence at ${width}px`, async () => {
+for (const width of [1440, 390, 320]) {
+  await check(`download notice at ${width}px`, async () => {
     await page.setViewportSize({ width, height: 900 });
-    await page.goto(`${base}/download`);
-    const list = page.locator('.installation');
-    await list.scrollIntoViewIfNeeded();
-    await expect(list).toHaveAttribute('data-demo-playing', '');
-    const stateAt = (time: number) => list.evaluate((el, ms) => {
-      const animations = el.getAnimations({ subtree: true });
-      animations.forEach(animation => { animation.pause(); animation.currentTime = ms; });
-      const style = (selector: string) => getComputedStyle(el.querySelector(selector)!);
-      return {
-        count: animations.length,
-        file: Number(style('.file-cursor').opacity),
-        more: Number(style('.more-cursor').opacity),
-        runButton: Number(style('.run-anyway').opacity),
-        runCursor: Number(style('.run-cursor').opacity),
-        progress: new DOMMatrixReadOnly(style('.installation-progress').transform).a,
-        ready: Number(style('.ready-label').opacity),
-      };
-    }, time);
-    const first = await stateAt(1800);
-    expect(first.count).toBeGreaterThanOrEqual(8);
-    expect(first.file).toBeGreaterThan(.9);
-    expect(first.runButton).toBe(0);
-    expect((await stateAt(4400)).more).toBeGreaterThan(.9);
-    const second = await stateAt(5700);
-    expect(second.runButton).toBe(1);
-    expect(second.runCursor).toBeGreaterThan(.9);
-    const third = await stateAt(8000);
-    expect(third.progress).toBeGreaterThan(.3);
-    expect(third.progress).toBeLessThan(.7);
-    const complete = await stateAt(11000);
-    expect(complete.progress).toBe(1);
-    expect(complete.ready).toBe(1);
-    expect((await stateAt(13500)).ready).toBe(1);
-    const replay = await stateAt(14300);
-    expect(replay.progress).toBeLessThan(.1);
-    expect(replay.ready).toBe(0);
+    await page.goto(base);
+    const trigger = page.getByRole('link', { name: 'Download', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Not available anymore, want to try?' });
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('link', { name: '@heni0x on X (Twitter)' })).toHaveAttribute('href', 'https://x.com/heni0x');
+    await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused();
+    const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
+    expect(result.violations.map(v => v.id)).toEqual([]);
+    await dialog.screenshot({ path: new URL(`download-notice-${width}.png`, output).pathname.replace(/^\/(?=[A-Z]:)/, '') });
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    for (const button of await page.getByRole('link', { name: 'Download for Windows', exact: true }).all()) {
+      await button.click();
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: 'Close' }).click();
+      await expect(dialog).toBeHidden();
+    }
   });
 }
-await check('installation demonstration pauses offscreen and respects reduced motion', async () => {
-  await page.setViewportSize({ width: 390, height: 300 });
-  await page.goto(`${base}/download`);
-  const list = page.locator('.installation');
-  await page.evaluate(() => window.scrollTo({ top: document.querySelector('.installation')!.getBoundingClientRect().top + scrollY, behavior: 'instant' }));
-  await expect(list).toHaveAttribute('data-demo-playing', '');
-  await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
-  await expect(list).toHaveAttribute('data-demo-paused', '');
-  const timeBefore = await list.evaluate(el => Number(el.getAnimations({ subtree: true })[0].currentTime));
-  await page.waitForTimeout(250);
-  const timeAfter = await list.evaluate(el => Number(el.getAnimations({ subtree: true })[0].currentTime));
-  expect(timeAfter).toBe(timeBefore);
-  await page.evaluate(() => window.scrollTo({ top: document.querySelector('.installation')!.getBoundingClientRect().top + scrollY, behavior: 'instant' }));
-  await expect(list).not.toHaveAttribute('data-demo-paused', '');
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await expect(list).not.toHaveAttribute('data-demo-playing', '');
-  await expect(page.getByRole('button', { name: 'Pause animation' })).toHaveCount(0);
-  expect(await list.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0);
-  await expect(list.locator('.run-anyway')).toHaveCSS('opacity', '1');
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
-});
-await check('installation animation can be paused and resumed', async () => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(`${base}/download`);
-  const list = page.locator('.installation');
-  await expect(list).toHaveAttribute('data-demo-playing', '');
-  await page.getByRole('button', { name: 'Pause animation' }).click();
-  await expect(list).toHaveAttribute('data-demo-paused', '');
-  const before = await list.evaluate(el => Number(el.getAnimations({ subtree: true })[0].currentTime));
-  await page.waitForTimeout(250);
-  expect(await list.evaluate(el => Number(el.getAnimations({ subtree: true })[0].currentTime))).toBe(before);
-  await page.getByRole('button', { name: 'Play animation' }).click();
-  await expect(list).not.toHaveAttribute('data-demo-paused', '');
-});
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 700 }]) {
   await check(`feature demonstrations play and restart at ${viewport.width}px`, async () => {
     await page.setViewportSize(viewport);
@@ -348,7 +298,9 @@ await check('static page remains complete without JavaScript', async () => {
   await staticPage.goto(base);
   await expect(staticPage.getByRole('heading', { level: 1 })).toBeVisible();
   await expect(staticPage.locator('.hero-cursor img')).toBeVisible();
-  await expect(staticPage.getByRole('link', { name: 'Get Kaji for Windows' }).first()).toBeVisible();
+  await staticPage.getByRole('link', { name: 'Download for Windows' }).first().click();
+  await expect(staticPage.getByRole('heading', { name: 'Not available anymore, want to try?' })).toBeVisible();
+  await expect(staticPage.getByRole('link', { name: '@heni0x on X (Twitter)' })).toHaveAttribute('href', 'https://x.com/heni0x');
   await staticPage.screenshot({ path: new URL('no-javascript.png', output).pathname.replace(/^\/(?=[A-Z]:)/, ''), fullPage: true });
   await staticContext.close();
 });
