@@ -1,0 +1,19 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import DitherField from '../components/DitherField.astro';
+import DownloadNotice from '../components/DownloadNotice.astro';
+---
+<BaseLayout title="Kaji for Windows" description="Contact @heni0x on X (Twitter) to try Kaji.">
+  <section class="download-page" aria-labelledby="download-title">
+    <DitherField side="right" anchor="center" eager />
+    <div class="container">
+      <DownloadNotice heading="h1" id="download-title" />
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .download-page { position: relative; isolation: isolate; overflow: clip; padding-block: clamp(64px, 10vw, 120px); min-height: calc(100svh - 220px); }
+  .download-page :global(h1) { max-width: 17ch; font-size: clamp(42px, 6vw, 70px); }
+  .download-page :global(p) { margin-top: 20px; color: var(--muted); }
+</style>
