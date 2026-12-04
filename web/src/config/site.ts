@@ -1,6 +1,9 @@
+const windowsVersion = '0.1.7';
+
 export const site = {
   name: 'Kaji',
   description: 'An on-screen companion that points, assists, and clicks for you. Explore a more flexible way to navigate Windows.',
   github: 'https://github.com/zenagf/kaji-backup',
-  installer: 'https://ae5rkunkhbjgx5zz.public.blob.vercel-storage.com/windows/v0.1.6/Kaji-0.1.6-x64-setup.exe',
+  windowsVersion,
+  installer: `https://ae5rkunkhbjgx5zz.public.blob.vercel-storage.com/windows/v${windowsVersion}/Kaji-${windowsVersion}-x64-setup.exe`,
 };

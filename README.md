@@ -4,6 +4,8 @@
 
 [Website](https://kaji-gamma.vercel.app) · [Download for Windows](https://kaji-gamma.vercel.app/download)
 
+[Source for Windows 0.1.7](https://github.com/zenagf/kaji-backup/tree/v0.1.7)
+
 ## Identity
 
 **rotforclout**  
