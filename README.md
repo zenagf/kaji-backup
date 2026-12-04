@@ -4,7 +4,7 @@
 
 [Website](https://kaji-gamma.vercel.app) · [Download for Windows](https://kaji-gamma.vercel.app/download)
 
-[Source for Windows 0.1.8](https://github.com/zenagf/kaji-backup/tree/v0.1.8)
+[Source for Windows 0.1.9](https://github.com/zenagf/kaji-backup/tree/v0.1.9)
 
 ## Identity
 
