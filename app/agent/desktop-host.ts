@@ -27,15 +27,15 @@ type ActiveTask = {
   cleanup?: Promise<void>;
   managed: boolean;
 };
-type HarnessFactory = (native: NativeSession, askUser: (title: string) => void, tools?: AgentTool[], model?: GatewayModelId) => Harness;
+type HarnessFactory = (native: NativeSession, askUser: (title: string) => void, tools?: AgentTool[], model?: GatewayModelId, visionModel?: GatewayModelId) => Harness;
 type TaskControl = { type: "continue" | "pause" | "resume" | "stop"; taskId: string };
 
 const isObject = (value: unknown): value is Record<string, any> => !!value && typeof value === "object" && !Array.isArray(value);
 const oneLine = (value: string) => value.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
 const validId = (value: unknown) => typeof value === "string" && value.length > 0 && value.length <= 128;
 
-function defaultHarness(native: NativeSession, askUser: (title: string) => void, tools: AgentTool[] = [], model?: GatewayModelId): Harness {
-  const provider = desktopGatewayProvider(process.env.KAJI_GATEWAY_TOKEN ?? "", process.env.KAJI_GATEWAY_URL, model);
+function defaultHarness(native: NativeSession, askUser: (title: string) => void, tools: AgentTool[] = [], model?: GatewayModelId, visionModel?: GatewayModelId): Harness {
+  const provider = desktopGatewayProvider(process.env.KAJI_GATEWAY_TOKEN ?? "", process.env.KAJI_GATEWAY_URL, model, visionModel);
   return new Harness(native, provider.model, provider.streamFn, undefined, askUser, tools);
 }
 
@@ -191,7 +191,8 @@ export class DesktopHost {
     if (!validId(input.taskId) || !validId(input.conversationId) || typeof input.text !== "string" || !input.text.trim() || input.text.length > 16000
       || !validHistory(input.history) || !["guide", "assist", "agent"].includes(input.mode)) { this.error(validId(input.taskId) ? input.taskId : undefined, "Invalid task start"); return; }
     const selectedModel = input.model ?? GATEWAY_MODEL.id;
-    if (!GATEWAY_MODELS.some(model => model.id === selectedModel)) { this.error(input.taskId, 'Selected model is not enabled'); return; }
+    const visionModel = input.visionModel ?? selectedModel;
+    if (![selectedModel, visionModel].every(id => GATEWAY_MODELS.some(model => model.id === id))) { this.error(input.taskId, 'Selected model is not enabled'); return; }
     const transport = new DesktopTransport(input.taskId, this.emit, input.nativeSessionId);
     const current: ActiveTask = { taskId: input.taskId, conversationId: input.conversationId, mode: input.mode, transport, question: null, startingActions: 0, stopped: false, managed: input.hwnd === undefined && input.nativeSessionId === undefined };
     this.active = current;
@@ -202,7 +203,7 @@ export class DesktopHost {
       const status = await current.native.status();
       current.startingActions = status.actions;
       const tools = current.managed ? desktopTools(current.native, input.mode, (options, recommended, split) => this.offerMethods(current, options, recommended, split), (id, title) => this.offerApproval(current, id, title)) : [];
-      current.harness = this.createHarness(current.native, title => this.ask(current, "clarification", title), tools, selectedModel as GatewayModelId);
+      current.harness = this.createHarness(current.native, title => this.ask(current, "clarification", title), tools, selectedModel as GatewayModelId, visionModel as GatewayModelId);
       this.emit({ type: "update", taskId: current.taskId, phase: "working", message: "Checking the current task context." });
       const result = await current.harness.prompt(input.text, input.history);
       await this.finishRun(current, result);
@@ -445,11 +446,12 @@ export function parseInput(line: string): DesktopHostInput {
   if (!isObject(value) || typeof value.type !== "string") throw new Error("Invalid desktop host input");
   switch (value.type) {
     case "start":
-      if (!exactKeys(value, ["type", "taskId", "conversationId", "text", "history", "mode", "model", "hwnd", "nativeSessionId", "method"])
+      if (!exactKeys(value, ["type", "taskId", "conversationId", "text", "history", "mode", "model", "visionModel", "hwnd", "nativeSessionId", "method"])
         || !validId(value.taskId) || !validId(value.conversationId) || typeof value.text !== "string" || !value.text.trim() || value.text.length > 16000
         || !validHistory(value.history)
         || !["guide", "assist", "agent"].includes(String(value.mode))
         || value.model !== undefined && !GATEWAY_MODELS.some(model => model.id === value.model)
+        || value.visionModel !== undefined && !GATEWAY_MODELS.some(model => model.id === value.visionModel)
         || value.hwnd !== undefined && (!Number.isSafeInteger(value.hwnd) || value.hwnd <= 0)
         || value.nativeSessionId !== undefined && (!Number.isSafeInteger(value.nativeSessionId) || value.nativeSessionId <= 0)
         || value.method !== undefined && (typeof value.method !== "string" || !value.method || value.method.length > 128)) throw new Error("Invalid task start");

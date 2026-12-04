@@ -588,6 +588,7 @@ struct RuntimeInner {
     native_session_id: Option<u64>,
     pending_approval: Option<PendingApproval>,
     task_generation: u64,
+    task_vision_model: String,
     step: Option<TaskStep>,
     selected_file: Option<PathBuf>,
     user_window_id: Option<String>,
@@ -685,6 +686,7 @@ impl RuntimeManager {
             native_session_id: None,
             pending_approval: None,
             task_generation: 0,
+            task_vision_model: settings.vision_model.clone(),
             step: None,
             selected_file: None,
             user_window_id: None,
@@ -1283,7 +1285,9 @@ impl RuntimeManager {
         if self.handle_app_command(&request, None, source == Some("voice"))? {
             return Ok(());
         }
-        let model = self.gui.get_settings()?.model;
+        let settings = self.gui.get_settings()?;
+        let model = settings.model;
+        let vision_model = settings.vision_model;
         let (conversation_id, task_id, mode, target) = {
             let mut inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
             if inner
@@ -1322,6 +1326,7 @@ impl RuntimeManager {
                 self.desktop.foreground_window().ok()
             };
             inner.task_generation = inner.task_generation.wrapping_add(1);
+            inner.task_vision_model.clone_from(&vision_model);
             inner.native_session_id = None;
             inner.pending_approval = None;
             inner.capture = None;
@@ -1384,6 +1389,7 @@ impl RuntimeManager {
             history,
             mode,
             model,
+            vision_model,
             hwnd: None,
             native_session_id: None,
             method: None,
@@ -2584,16 +2590,19 @@ impl RuntimeManager {
 
     fn vision_available(&self) -> Result<bool> {
         let settings = self.gui.get_settings()?;
+        let inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
         Ok(settings.permission_screen
             && settings.capabilities_vision
-            && self
-                .inner
-                .lock()
-                .map_err(|_| "runtime state poisoned")?
-                .snapshot
-                .services
-                .as_ref()
-                .is_some_and(|services| services.vision.available))
+            && inner.snapshot.services.as_ref().is_some_and(|services| {
+                let vision = &services.vision;
+                if vision.models.is_empty() {
+                    vision.available && vision.model == inner.task_vision_model
+                } else {
+                    vision.models.iter().any(|model| {
+                        model.available && model.id == inner.task_vision_model
+                    })
+                }
+            }))
     }
 
     fn propose_desktop_action(
@@ -2755,6 +2764,13 @@ impl RuntimeManager {
 
     fn task_context(&self) -> Result<Value> {
         let settings = self.gui.get_settings()?;
+        let needs_capabilities = settings.permission_screen
+            && settings.capabilities_vision
+            && self.inner.lock().map_err(|_| "runtime state poisoned")?.snapshot.services.is_none();
+        if needs_capabilities {
+            let capabilities = load_service_capabilities();
+            self.inner.lock().map_err(|_| "runtime state poisoned")?.snapshot.services.get_or_insert(capabilities);
+        }
         let vision = self.vision_available()?;
         let response_language = settings.response_language.clone();
         let mode = self
@@ -3482,13 +3498,10 @@ impl RuntimeManager {
         thread::Builder::new()
             .name("kaji-service-check".into())
             .spawn(move || {
-                let result = gateway_client::capabilities().and_then(|value| {
-                    serde_json::from_value::<ServiceCapabilities>(value).map_err(|e| e.to_string())
-                });
+                let capabilities = load_service_capabilities();
                 if let Some(runtime) = runtime.upgrade() {
                     if let Ok(mut inner) = runtime.inner.lock() {
-                        inner.snapshot.services =
-                            Some(result.unwrap_or_else(|error| unavailable_services(&error)));
+                        inner.snapshot.services = Some(capabilities);
                         inner.snapshot.message = "Service status updated".into();
                     }
                     runtime.bump_revision();
@@ -4340,6 +4353,12 @@ fn base64_encode(bytes: &[u8]) -> String {
         });
     }
     output
+}
+
+fn load_service_capabilities() -> ServiceCapabilities {
+    gateway_client::capabilities()
+        .and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string()))
+        .unwrap_or_else(|error| unavailable_services(&error))
 }
 
 fn unavailable_services(reason: &str) -> ServiceCapabilities {

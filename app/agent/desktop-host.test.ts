@@ -13,6 +13,9 @@ test('JSONL accepts the selected enabled model and rejects unregistered models',
   const start = {type:'start',taskId:'wire',conversationId:'chat',text:'Hello',mode:'assist'};
   expect(parseInput(JSON.stringify({...start,model:'deepseek-v4.1-flash'}))).toMatchObject({model:'deepseek-v4.1-flash'});
   expect(parseInput(JSON.stringify({ ...start, model: HYDROGEN_MODEL.id }))).toMatchObject({ model: HYDROGEN_MODEL.id });
+  expect(parseInput(JSON.stringify({ ...start, model: 'deepseek-v4.1-flash', visionModel: HYDROGEN_MODEL.id })))
+    .toMatchObject({ model: 'deepseek-v4.1-flash', visionModel: HYDROGEN_MODEL.id });
+  expect(() => parseInput(JSON.stringify({ ...start, visionModel: 'arbitrary-provider' }))).toThrow();
   expect(()=>parseInput(JSON.stringify({...start,model:'ag/gemini-3.8-flash-medium'}))).toThrow();
   expect(()=>parseInput(JSON.stringify({...start,model:'arbitrary-provider'}))).toThrow();
   expect(()=>parseInput(JSON.stringify({...start,authorization:'forged'}))).toThrow();

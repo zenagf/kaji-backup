@@ -231,12 +231,15 @@ describe("provider routes", () => {
     expect(response.status).toBe(200);
     expect(result).toMatchObject({ reasoning: { available: true, model: "deepseek-v4.1-flash" }, vision: { available: false }, stt: { available: true, model: STT_MODEL }, titles: { available: true, model: TITLE_MODEL }, tts: { available: true, model: TTS_MODEL, voices: [{ id: "free-voice", name: "Ari" }] } });
     expect(result.reasoning.models).toMatchObject([{ id: 'deepseek-v4.1-flash', available: true }, { id: 'ag/gemini-4-hydrogen-high', available: false }]);
-    const verified = await handle(request('/v1/capabilities'), {
+    const routerEnv = {
       ...env, BAI_VISION_VERIFIED: 'deepseek-v4.1-flash', NINE_ROUTER_BASE_URL: 'https://router.test/v1', NINE_ROUTER_API_KEY: 'router-fixture-key',
-    }, upstream);
+    };
+    const unverified = await handle(request('/v1/capabilities'), routerEnv, upstream);
+    expect(await unverified.json()).toMatchObject({ vision: { models: [{ id: 'deepseek-v4.1-flash', available: true }] } });
+    const verified = await handle(request('/v1/capabilities'), { ...routerEnv, NINE_ROUTER_VISION_VERIFIED: 'ag/gemini-4-hydrogen-high' }, upstream);
     expect(await verified.json()).toMatchObject({
       reasoning: { model: 'deepseek-v4.1-flash', models: [{ id: 'deepseek-v4.1-flash', available: true }, { id: 'ag/gemini-4-hydrogen-high', available: true }] },
-      vision: { model: 'deepseek-v4.1-flash', available: true },
+      vision: { model: 'deepseek-v4.1-flash', available: true, models: [{ id: 'deepseek-v4.1-flash', available: true }, { id: 'ag/gemini-4-hydrogen-high', available: true }] },
     });
   });
 

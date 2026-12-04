@@ -87,7 +87,7 @@ try {
   await expect(composer).toHaveURL(/index\.html$/);
   await composer.getByRole('button',{name:'Settings',exact:true}).click();
   await composer.getByRole('button',{name:'AI & Models',exact:true}).click();
-  const model = composer.getByRole('combobox', { name: 'Model', exact: true });
+  const model = composer.getByRole('combobox', { name: 'Reasoning model', exact: true });
   await expect(model).toHaveText(GATEWAY_MODELS[0].label);
   await model.click();
   await expect(composer.getByRole('listbox').getByRole('option')).toHaveText(GATEWAY_MODELS.map(model => model.label));

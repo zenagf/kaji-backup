@@ -15,6 +15,10 @@ test('settings strip removed fields before the strict native IPC boundary', () =
     expect(normalizeSettings({ model }).model).toBe(HYDROGEN_MODEL.id);
   }
   expect(normalizeSettings({ model: HYDROGEN_MODEL.id }).model).toBe(HYDROGEN_MODEL.id);
+  expect(normalizeSettings({ model: HYDROGEN_MODEL.id }).vision_model).toBe('deepseek-v4.1-flash');
+  expect(normalizeSettings({ vision_model: HYDROGEN_MODEL.id })).toMatchObject({
+    model: 'deepseek-v4.1-flash', vision_model: HYDROGEN_MODEL.id,
+  });
   expect(normalizeSettings({ response_language: 'English' }).response_language).toBe('English (US)');
   expect(normalizeSettings({ response_language: 'Spanish' }).response_language).toBe('Adaptive');
   expect(normalizeSettings({ recognition_language: 'English' }).recognition_language).toBe('English (US)');

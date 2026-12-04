@@ -112,6 +112,8 @@ export const id: Record<string, string> = {
   'Could not reset tracking.': 'Tracking belum bisa direset.',
   'Calibration failed.': 'Kalibrasi gagal. Coba lagi.',
   'Model': 'Model',
+  'Reasoning model': 'Model penalaran',
+  'Screen understanding model': 'Model analisis layar',
   'Response language': 'Bahasa jawaban',
   'Adaptive': 'Otomatis',
   'Automatic': 'Otomatis',

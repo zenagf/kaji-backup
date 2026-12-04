@@ -42,6 +42,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   // AI & Models
   ai_provider: 'cloud',
   model: GATEWAY_MODEL.id,
+  vision_model: GATEWAY_MODEL.id,
   capabilities_screen: true,
   capabilities_vision: true,
   capabilities_actions: true,
@@ -107,6 +108,7 @@ export function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
     ...DEFAULT_SETTINGS,
     ...knownFields,
     model: resolveGatewayModel(settings.model)?.id ?? GATEWAY_MODEL.id,
+    vision_model: resolveGatewayModel(settings.vision_model)?.id ?? GATEWAY_MODEL.id,
     confirmation_policy: settings.confirmation_policy === 'full_access' ? 'full_access' : 'auto_review',
     language: normalizeLanguage(settings.language ?? DEFAULT_SETTINGS.language),
     recognition_language: normalizeLanguage(settings.recognition_language ?? DEFAULT_SETTINGS.recognition_language),

@@ -10,6 +10,10 @@ use crate::engine::Engine;
 pub(crate) const DEFAULT_GATEWAY_MODEL: &str = "deepseek-v4.1-flash";
 const HYDROGEN_GATEWAY_MODEL: &str = "ag/gemini-4-hydrogen-high";
 
+fn default_gateway_model() -> String {
+    DEFAULT_GATEWAY_MODEL.into()
+}
+
 fn default_speech_voice_id() -> String {
     "CwhRBWXzGAHq8TQ4Fs17".into() // ElevenLabs Roger
 }
@@ -52,6 +56,8 @@ pub struct AppSettings {
     // 4. AI & Models
     pub ai_provider: String,
     pub model: String,
+    #[serde(default = "default_gateway_model")]
+    pub vision_model: String,
     pub capabilities_screen: bool,
     pub capabilities_vision: bool,
     pub capabilities_actions: bool,
@@ -135,6 +141,7 @@ impl Default for AppSettings {
             // AI & Models
             ai_provider: "cloud".into(),
             model: DEFAULT_GATEWAY_MODEL.into(),
+            vision_model: default_gateway_model(),
             capabilities_screen: true,
             capabilities_vision: true,
             capabilities_actions: true,
@@ -234,6 +241,12 @@ impl AppSettings {
             return Err("selected model is not enabled".into());
         }
         if !matches!(
+            self.vision_model.as_str(),
+            DEFAULT_GATEWAY_MODEL | HYDROGEN_GATEWAY_MODEL
+        ) {
+            return Err("selected screen understanding model is not enabled".into());
+        }
+        if !matches!(
             self.response_language.as_str(),
             "English (US)" | "Bahasa Indonesia" | "Adaptive"
         ) {
@@ -323,6 +336,7 @@ impl GuiManager {
             loaded_settings.confirmation_policy = "auto_review".into();
         }
         loaded_settings.model = migrate_gateway_model(&loaded_settings.model).into();
+        loaded_settings.vision_model = migrate_gateway_model(&loaded_settings.vision_model).into();
         for value in [
             &mut loaded_settings.language,
             &mut loaded_settings.recognition_language,
@@ -490,7 +504,21 @@ fn get_settings_file_path() -> PathBuf {
 }
 #[cfg(test)]
 mod tests {
-    use super::{AppSettings, HYDROGEN_GATEWAY_MODEL, migrate_gateway_model};
+    use super::{AppSettings, DEFAULT_GATEWAY_MODEL, HYDROGEN_GATEWAY_MODEL, migrate_gateway_model};
+
+    #[test]
+    fn old_settings_default_screen_understanding_to_deepseek() {
+        let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("vision_model");
+        old["model"] = HYDROGEN_GATEWAY_MODEL.into();
+        let mut settings: AppSettings = serde_json::from_value(old).unwrap();
+        assert_eq!(settings.model, HYDROGEN_GATEWAY_MODEL);
+        assert_eq!(settings.vision_model, DEFAULT_GATEWAY_MODEL);
+        settings.vision_model = HYDROGEN_GATEWAY_MODEL.into();
+        assert!(settings.validate().is_ok());
+        settings.vision_model = "unsupported".into();
+        assert!(settings.validate().is_err());
+    }
 
     #[test]
     fn defaults_use_auto_review_and_adaptive_response() {

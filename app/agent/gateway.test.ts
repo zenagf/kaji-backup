@@ -5,7 +5,7 @@ import { desktopTools } from './desktop-tools';
 import { NativeSession } from './native-session';
 import { validate } from '../../gateway/src/index';
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
-import { HYDROGEN_MODEL } from '../shared/models';
+import { GATEWAY_MODEL, HYDROGEN_MODEL } from '../shared/models';
 
 test("gateway uses Pi's real Chat Completions adapter and runtime credential", async () => {
   const received: { payload?: any; auth?: string | null } = {};
@@ -43,13 +43,17 @@ test('Hydrogen completes in the desktop adapter when the SSE stream ends after s
   } finally { server.stop(true); }
 });
 
-test('four consecutive desktop captures stay within the real gateway image contract', async () => {
-  const imageCounts: number[] = [];
+test.each([
+  [GATEWAY_MODEL.id, HYDROGEN_MODEL.id],
+  [HYDROGEN_MODEL.id, GATEWAY_MODEL.id],
+] as const)('routes text turns to %s and captures to %s within the image limit', async (reasoningModel, visionModel) => {
+  const turns: Array<{ model: string; images: number }> = [];
   let requests = 0;
   const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(request) {
     const payload = await request.json();
     validate(payload);
-    imageCounts.push(payload.messages.flatMap((message: any) => message.content ?? []).filter((part: any) => part.type === 'image_url').length);
+    const images = payload.messages.flatMap((message: any) => message.content ?? []).filter((part: any) => part.type === 'image_url').length;
+    turns.push({ model: payload.model, images });
     const turn = requests++;
     const delta = turn < 4
       ? { role: 'assistant', tool_calls: [{ index: 0, id: `capture-${turn}`, type: 'function', function: { name: 'desktop_capture', arguments: '{"windowId":"w-test"}' } }] }
@@ -67,11 +71,14 @@ test('four consecutive desktop captures stay within the real gateway image contr
       },
       async close() {},
     });
-    const provider = gatewayProvider('a'.repeat(64), `http://127.0.0.1:${server.port}/v1`);
+    const provider = desktopGatewayProvider('a'.repeat(64), `http://127.0.0.1:${server.port}/v1`, reasoningModel, visionModel);
     const harness = new Harness(native, provider.model, provider.streamFn, undefined, undefined, desktopTools(native, 'guide', () => {}, () => {}));
     expect(await harness.prompt('Look for the panel.')).toMatchObject({ state: 'finished', answer: 'The requested panel is visible.' });
     expect(captures).toBe(4);
-    expect(imageCounts).toEqual([0, 1, 2, 3, 3]);
+    expect(turns).toEqual([
+      { model: reasoningModel, images: 0 },
+      ...[1, 2, 3, 3].map(images => ({ model: visionModel, images })),
+    ]);
   } finally { server.stop(true); }
 });
 test("gateway requires an explicit runtime token and secure endpoint", () => {

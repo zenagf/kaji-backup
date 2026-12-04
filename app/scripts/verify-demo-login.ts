@@ -94,7 +94,7 @@ async function modelSettings(page: Page) {
   await page.getByRole('button', { name: 'Open Kaji', exact: true }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'AI & Models', exact: true }).click();
-  const model = page.getByRole('combobox', { name: 'Model', exact: true });
+  const model = page.getByRole('combobox', { name: 'Reasoning model', exact: true });
   await model.click();
   await expect(page.getByRole('listbox').getByRole('option')).toHaveText([GATEWAY_MODEL.label, HYDROGEN_MODEL.label]);
   await page.keyboard.press('Escape');

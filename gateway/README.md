@@ -81,7 +81,7 @@ Titles pin `qwen/qwen3.8-27b` with temperature `0.2`, `max_completion_tokens: 80
 
 ElevenLabs synthesis pins `eleven_v4_turbo` and uses its Text-to-Dialogue WebSocket. It requires a Free subscription with status `free` or `active`, an unrestricted or explicitly free-compatible default voice, disabled credit overage, and an available subscription quota. The monthly ceiling is 10,000 credits, reduced when the account's remaining Free allowance is lower. Credit reservations are atomic per gateway before synthesis. No paid model, voice, fallback, or retry is used. [ElevenLabs documents the v4 Turbo WebSocket path](https://elevenlabs.io/docs/api-reference/text-to-dialogue/ttd-websocket) and [subscription status and overage fields](https://elevenlabs.io/docs/api-reference/user/subscription/get).
 
-The chat routes accept up to 3 inline image data URLs, each at most 384 KiB decoded, in a 2 MiB request. Remote image URLs are rejected. `/v1/capabilities` enables default-model vision only when `BAI_VISION_VERIFIED=deepseek-v4.1-flash`, after the live image-and-tool check. This prevents an older model's verification flag from silently enabling a replacement model.
+The chat routes accept up to 3 inline image data URLs, each at most 384 KiB decoded, in a 2 MiB request. Remote image URLs are rejected. `/v1/capabilities` lists verified models in `vision.models`. `BAI_VISION_VERIFIED=deepseek-v4.1-flash` and `NINE_ROUTER_VISION_VERIFIED=ag/gemini-4-hydrogen-high` record the successful live image-and-tool checks for each provider. Desktop clients use the selected screen understanding model on turns that contain screen images.
 
 ## Website and GitHub
 

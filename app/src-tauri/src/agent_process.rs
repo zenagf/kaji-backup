@@ -28,6 +28,7 @@ pub enum DesktopHostInput {
         history: Vec<crate::history::DialogueMessage>,
         mode: crate::assist::Mode,
         model: String,
+        vision_model: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         hwnd: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -306,6 +307,7 @@ mod tests {
             history: Vec::new(),
             mode: crate::assist::Mode::Assist,
             model: "deepseek-v4.1-flash".into(),
+            vision_model: "ag/gemini-4-hydrogen-high".into(),
             hwnd: Some(42),
             native_session_id: None,
             method: None,
@@ -314,6 +316,7 @@ mod tests {
         assert_eq!(value["type"], "start");
         assert_eq!(value["taskId"], "task-1");
         assert_eq!(value["conversationId"], "conversation-1");
+        assert_eq!(value["visionModel"], "ag/gemini-4-hydrogen-high");
         assert_eq!(value["hwnd"], 42);
         assert!(value.get("task_id").is_none());
     }

@@ -1,5 +1,5 @@
 import { SERVICE_LIMITS, type ServiceName, type TtsUsage } from "./budget";
-import { GATEWAY_MODEL, GATEWAY_MODELS } from '../../app/shared/models';
+import { GATEWAY_MODEL, GATEWAY_MODELS, HYDROGEN_MODEL } from '../../app/shared/models';
 import { chatProvider, type ChatProviderEnv } from './chat-provider';
 
 export const STT_MODEL = "whisper-large-v3-turbo";
@@ -16,6 +16,7 @@ const TTS_AUDIO_LIMIT = 2 * 1024 * 1024;
 
 export interface ServiceEnv extends ChatProviderEnv {
   BAI_VISION_VERIFIED?: string;
+  NINE_ROUTER_VISION_VERIFIED?: string;
   GROQ_API_KEY?: string;
   ELEVENLABS_API_KEY?: string;
   GATEWAY_TOKEN_SHA256: string;
@@ -350,8 +351,11 @@ async function capabilities(env: ServiceEnv, upstream: ServiceUpstream): Promise
   const reasoningAvailable = !!env.BAI_API_KEY && owner.remaining > 0 && !owner.busy;
   const models = GATEWAY_MODELS.map(model => ({ ...model, available: !!chatProvider(model.id, env) && owner.remaining > 0 && !owner.busy }));
   const reasoning = { available: reasoningAvailable, model: GATEWAY_MODEL.id, models, ...(reasoningAvailable ? {} : { reason: !env.BAI_API_KEY ? "Provider key is missing" : owner.busy ? "A request is active" : "Daily request limit reached" }), remaining: owner.remaining, resetAt: owner.resetAt };
-  const visionAvailable=reasoningAvailable && env.BAI_VISION_VERIFIED === GATEWAY_MODEL.id;
-  const vision = { available: visionAvailable, model: GATEWAY_MODEL.id, ...(!visionAvailable ? {reason:env.BAI_VISION_VERIFIED === GATEWAY_MODEL.id ? 'Reasoning service is unavailable' : 'Waiting for live image and tool verification'} : {}) };
+  const visionModels = models.filter(({ id }) => id === GATEWAY_MODEL.id && env.BAI_VISION_VERIFIED === id
+    || id === HYDROGEN_MODEL.id && env.NINE_ROUTER_VISION_VERIFIED === id);
+  const visionAvailable = visionModels.some(model => model.id === GATEWAY_MODEL.id && model.available);
+  const vision = { available: visionAvailable, model: GATEWAY_MODEL.id, models: visionModels,
+    ...(!visionAvailable ? { reason: env.BAI_VISION_VERIFIED === GATEWAY_MODEL.id ? 'Reasoning service is unavailable' : 'Waiting for live image and tool verification' } : {}) };
   let groqModels = new Set<string>();
   if (env.GROQ_API_KEY) {
     try {

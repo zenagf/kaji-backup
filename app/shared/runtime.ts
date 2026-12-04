@@ -166,7 +166,7 @@ export interface TaskStep {
 }
 
 export type DesktopHostInput =
-  | { type: 'start'; taskId: string; conversationId: string; text: string; history?: { role: 'user' | 'assistant'; text: string }[]; mode: Mode; model?: string; hwnd?: number; nativeSessionId?: number; method?: ExecutionMethod }
+  | { type: 'start'; taskId: string; conversationId: string; text: string; history?: { role: 'user' | 'assistant'; text: string }[]; mode: Mode; model?: string; visionModel?: string; hwnd?: number; nativeSessionId?: number; method?: ExecutionMethod }
   | { type: 'answer'; taskId: string; questionId: string; answer: string }
   | { type: 'method'; taskId: string; questionId: string; method: ExecutionMethod | 'rephrase'; splitScreen: boolean }
   | { type: 'continue' | 'pause' | 'resume' | 'stop'; taskId: string }

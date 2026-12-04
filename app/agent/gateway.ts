@@ -23,10 +23,13 @@ export function gatewayProvider(token: string, baseUrl = GATEWAY_URL, selectedMo
   return { model, streamFn };
 }
 
-export function desktopGatewayProvider(token: string, baseUrl = GATEWAY_URL, selectedModel: GatewayModelId = GATEWAY_MODEL.id) {
-  const provider = gatewayProvider(token, baseUrl, selectedModel);
+export function desktopGatewayProvider(token: string, baseUrl = GATEWAY_URL, selectedModel: GatewayModelId = GATEWAY_MODEL.id, visionModel = selectedModel) {
+  const reasoning = gatewayProvider(token, baseUrl, selectedModel);
+  const vision = visionModel === selectedModel ? reasoning : gatewayProvider(token, baseUrl, visionModel);
   let refreshedSession = false;
   const streamFn: StreamFn = (_model, context, options) => {
+    const hasImage = context.messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === 'image'));
+    const provider = hasImage ? vision : reasoning;
     const output = createAssistantMessageEventStream();
     void (async () => {
       for (;;) {
@@ -55,7 +58,7 @@ export function desktopGatewayProvider(token: string, baseUrl = GATEWAY_URL, sel
     });
     return output;
   };
-  return { model: provider.model, streamFn };
+  return { model: reasoning.model, streamFn };
 }
 
 async function reconnectDevice(baseUrl: string, token: string, signal?: AbortSignal): Promise<boolean> {

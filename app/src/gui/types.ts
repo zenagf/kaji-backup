@@ -35,6 +35,7 @@ export interface AppSettings {
   // 4. AI & Models
   ai_provider: 'cloud' | 'local' | 'custom';
   model: string;
+  vision_model: string;
   capabilities_screen: boolean;
   capabilities_vision: boolean;
   capabilities_actions: boolean;
