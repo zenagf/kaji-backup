@@ -20,6 +20,12 @@ pub enum MessageRole {
     Assistant,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct DialogueMessage {
+    pub role: MessageRole,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactKind {
@@ -312,6 +318,39 @@ impl HistoryStore {
         Ok(changed == 1)
     }
 
+    pub fn recent_dialogue(&self, conversation_id: &str) -> Result<Vec<DialogueMessage>> {
+        if !self.enabled.load(Ordering::SeqCst) {
+            return Ok(Vec::new());
+        }
+        validate_id(conversation_id, "conversation")?;
+        self.prune()?;
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT role, substr(text,1,1600) FROM messages WHERE conversation_id=?1
+                 ORDER BY created_at DESC,rowid DESC LIMIT 8",
+            )
+            .map_err(db_error)?;
+        let rows = statement
+            .query_map([conversation_id], |row| {
+                let role: String = row.get(0)?;
+                Ok(DialogueMessage {
+                    role: if role == "user" {
+                        MessageRole::User
+                    } else {
+                        MessageRole::Assistant
+                    },
+                    text: row.get(1)?,
+                })
+            })
+            .map_err(db_error)?;
+        let mut messages = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error)?;
+        messages.reverse();
+        Ok(messages)
+    }
+
     pub fn get(&self, conversation_id: &str) -> Result<Option<ConversationRecord>> {
         validate_id(conversation_id, "conversation")?;
         self.prune()?;
@@ -563,6 +602,7 @@ mod tests {
             .create_from_request("c-1", "t-1", "Keep this history")
             .unwrap();
         store.set_enabled(false);
+        assert!(store.recent_dialogue("c-1").unwrap().is_empty());
         assert!(
             !store
                 .append_message("c-1", Some("t-1"), MessageRole::Assistant, "Not saved", &[])
@@ -575,6 +615,31 @@ mod tests {
                 .is_ok()
         );
         assert!(store.get("c-2").unwrap().is_none());
+    }
+
+    #[test]
+    fn agent_dialogue_is_recent_ordered_and_scoped_to_the_conversation() {
+        let store = store(true, Retention::Forever);
+        store.create_from_request("c-1", "t-1", "Original").unwrap();
+        store
+            .create_from_request("c-2", "t-2", "Other conversation")
+            .unwrap();
+        for index in 0..8 {
+            store
+                .append_message(
+                    "c-1",
+                    Some("t-1"),
+                    MessageRole::Assistant,
+                    &format!("Reply {index}"),
+                    &[],
+                )
+                .unwrap();
+        }
+        let recent = store.recent_dialogue("c-1").unwrap();
+        assert_eq!(recent.len(), 8);
+        assert_eq!(recent.first().unwrap().text, "Reply 0");
+        assert_eq!(recent.last().unwrap().text, "Reply 7");
+        assert_eq!(recent.last().unwrap().role, MessageRole::Assistant);
     }
 
     #[test]

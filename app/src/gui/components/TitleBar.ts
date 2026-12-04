@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { windowClose, windowMinimize } from '../ipc';
 
 export interface TitleBarOptions {
@@ -6,7 +7,6 @@ export interface TitleBarOptions {
   subtitle?: string;
   showVersion?: boolean;
   onBack?: () => void;
-  onClose?: () => void | Promise<void>;
 }
 
 export function createTitleBar(options: TitleBarOptions): HTMLElement {
@@ -21,7 +21,7 @@ export function createTitleBar(options: TitleBarOptions): HTMLElement {
   if (options.onBack) {
     const back = document.createElement('button');
     back.className = 'window-control-btn titlebar-back';
-    back.setAttribute('aria-label', 'Back to Kaji');
+    back.setAttribute('aria-label', t('Back to Kaji'));
     back.innerHTML = '<i class="ri-arrow-left-line" aria-hidden="true"></i>';
     back.onclick = options.onBack;
     brand.appendChild(back);
@@ -39,7 +39,7 @@ export function createTitleBar(options: TitleBarOptions): HTMLElement {
   if (options.showVersion) {
     const versionSpan = document.createElement('span');
     versionSpan.className = 'titlebar-version';
-    versionSpan.textContent = 'v0.1.4';
+    versionSpan.textContent = 'v0.1.7';
     brand.appendChild(versionSpan);
   }
 
@@ -61,8 +61,8 @@ export function createTitleBar(options: TitleBarOptions): HTMLElement {
   // Minimize button
   const minBtn = document.createElement('button');
   minBtn.className = 'window-control-btn min';
-  minBtn.setAttribute('title', 'Minimize');
-  minBtn.setAttribute('aria-label', 'Minimize');
+  minBtn.setAttribute('title', t('Minimize'));
+  minBtn.setAttribute('aria-label', t('Minimize'));
   minBtn.innerHTML = `<i class="ri-subtract-line"></i>`;
   minBtn.onclick = () => windowMinimize(options.windowLabel);
   controls.appendChild(minBtn);
@@ -71,18 +71,18 @@ export function createTitleBar(options: TitleBarOptions): HTMLElement {
   const maxBtn = document.createElement('button');
   maxBtn.className = 'window-control-btn disabled';
   maxBtn.setAttribute('disabled', 'true');
-  maxBtn.setAttribute('title', 'Maximize disabled');
-  maxBtn.setAttribute('aria-label', 'Maximize disabled');
+  maxBtn.setAttribute('title', t('Maximize disabled'));
+  maxBtn.setAttribute('aria-label', t('Maximize disabled'));
   maxBtn.innerHTML = `<i class="ri-checkbox-blank-line"></i>`;
   controls.appendChild(maxBtn);
 
   // Close button
   const closeBtn = document.createElement('button');
   closeBtn.className = 'window-control-btn close';
-  closeBtn.setAttribute('title', 'Close');
-  closeBtn.setAttribute('aria-label', 'Close');
+  closeBtn.setAttribute('title', t('Close'));
+  closeBtn.setAttribute('aria-label', t('Close'));
   closeBtn.innerHTML = `<i class="ri-close-line"></i>`;
-  closeBtn.onclick = () => options.onClose ? options.onClose() : windowClose(options.windowLabel);
+  closeBtn.onclick = () => windowClose(options.windowLabel);
   controls.appendChild(closeBtn);
 
   header.appendChild(brand);

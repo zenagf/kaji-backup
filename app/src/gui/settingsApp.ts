@@ -1,7 +1,8 @@
+import { t } from './i18n';
 import { createDitherAccents } from './components/DitherAccent';
 import { prepareControls } from './components/Controls';
 import { createTitleBar } from './components/TitleBar';
-import { openMainWindow, windowClose } from './ipc';
+import { openMainWindow } from './ipc';
 import { renderAiModelsPage } from './pages/AiModelsPage';
 import { renderAppearancePage } from './pages/AppearancePage';
 import { renderGeneralPage } from './pages/GeneralPage';
@@ -14,6 +15,7 @@ import { store } from './store';
 import { SETTINGS_CATEGORIES, type SettingsTabId } from './types';
 
 let currentTab: SettingsTabId = 'general';
+let renderedLanguage = '';
 
 export async function initSettingsApp(): Promise<void> {
   const root = document.getElementById('app');
@@ -29,13 +31,15 @@ export async function initSettingsApp(): Promise<void> {
   }
 
   store.subscribe((source) => {
-    if (source === 'external') renderCurrentPage();
+    if (renderedLanguage !== store.settings.language) renderApp();
+    else if (source === 'external') renderCurrentPage();
   });
 
   renderApp();
 }
 
 function renderApp(): void {
+  renderedLanguage = store.settings.language;
   const root = document.getElementById('app')!;
   root.innerHTML = '';
 
@@ -50,17 +54,9 @@ function renderApp(): void {
     createTitleBar({
       windowLabel: 'main',
       title: 'Kaji',
-      subtitle: 'Settings',
+      subtitle: t('Settings'),
       showVersion: false,
       onBack: () => { store.discardDraft(); void openMainWindow(); },
-      onClose: async () => {
-        try {
-          await store.waitForPendingSave();
-          await windowClose('main');
-        } catch (error) {
-          console.error('Could not finish saving settings', error);
-        }
-      },
     })
   );
 
@@ -90,7 +86,7 @@ function renderApp(): void {
 
   const cancelBtn = document.createElement('button');
   cancelBtn.className = 'btn-secondary';
-  cancelBtn.textContent = 'Cancel';
+  cancelBtn.textContent = t('Cancel');
   cancelBtn.onclick = () => {
     store.discardDraft();
     renderCurrentPage();
@@ -100,19 +96,19 @@ function renderApp(): void {
   const saveBtn = document.createElement('button');
   saveBtn.className = 'btn-primary';
   saveBtn.id = 'settings-save-btn';
-  saveBtn.textContent = 'Save changes';
+  saveBtn.textContent = t('Save changes');
   saveBtn.onclick = async () => {
     saveBtn.disabled = true;
-    saveBtn.innerHTML = `<i class="ri-loader-4-line" aria-hidden="true"></i> Saving...`;
+    saveBtn.innerHTML = `<i class="ri-loader-4-line" aria-hidden="true"></i> ${t('Saving...')}`;
     try {
       await store.saveDraft();
-      saveBtn.innerHTML = `<i class="ri-check-line" aria-hidden="true"></i> Saved`;
+      saveBtn.innerHTML = `<i class="ri-check-line" aria-hidden="true"></i> ${t('Saved')}`;
       setTimeout(() => {
-        saveBtn.innerHTML = `Save changes`;
+        saveBtn.textContent = t('Save changes');
         saveBtn.disabled = false;
       }, 1200);
     } catch (e) {
-      saveBtn.textContent = 'Error saving';
+      saveBtn.textContent = t('Error saving');
       saveBtn.disabled = false;
       console.error(e);
     }
@@ -147,7 +143,7 @@ function renderSidebar(): void {
 
     btn.innerHTML = `
       <i class="${cat.icon} nav-icon"></i>
-      <span class="nav-label">${cat.label}</span>
+      <span class="nav-label">${t(cat.label)}</span>
     `;
 
     sidebar.appendChild(btn);

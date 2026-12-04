@@ -4,7 +4,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppSettings, EngineGuiStatus } from './types';
 import type { ConversationRecord, ConversationSummary, RuntimeAction, RuntimeSnapshot } from '../../shared/runtime';
 import { RUNTIME_UPDATE_EVENT } from '../../shared/runtime';
-import { GATEWAY_MODELS } from '../../shared/models';
+import { GATEWAY_MODEL } from '../../shared/models';
+import { statusFromRuntime } from './status';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   // General
@@ -15,7 +16,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   startup_open: 'composer',
 
   // Voice & Audio
-  microphone: 'Microphone (Realtek Audio)',
+  microphone: '',
   noise_suppression: true,
   voice_activation: true,
   wake_phrase: 'Hey Kaji',
@@ -40,7 +41,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
   // AI & Models
   ai_provider: 'cloud',
-  model: 'ag/gemini-3.8-flash-medium',
+  model: GATEWAY_MODEL.id,
   capabilities_screen: true,
   capabilities_vision: true,
   capabilities_actions: true,
@@ -88,14 +89,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-if (isTauri && getCurrentWindow().label === 'main') {
-  // Accessibility input can reach WebView2 without passing through the Windows keyboard hook.
-  window.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !event.repeat) {
-      void invoke('gui_emergency_stop').catch(error => console.error('Emergency stop failed', error));
-    }
-  });
-}
 let browserStatus: EngineGuiStatus = {
   phase: 'offline', reason: '', mode: 'assist', head_control_active: false,
   voice_active: false, is_paused: false, session_id: 0,
@@ -113,7 +106,7 @@ export function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
   return {
     ...DEFAULT_SETTINGS,
     ...knownFields,
-    model: GATEWAY_MODELS.some(model => model.id === settings.model && model.id.startsWith('ag/')) ? settings.model! : settings.model?.startsWith('Kaji Flash') ? 'Kaji Flash' : 'Kaji Pro',
+    model: GATEWAY_MODEL.id,
     confirmation_policy: settings.confirmation_policy === 'full_access' ? 'full_access' : 'auto_review',
     language: normalizeLanguage(settings.language ?? DEFAULT_SETTINGS.language),
     recognition_language: normalizeLanguage(settings.recognition_language ?? DEFAULT_SETTINGS.recognition_language),
@@ -152,16 +145,7 @@ export async function fetchEngineStatus(): Promise<EngineGuiStatus> {
   if (!isTauri) {
     return { ...browserStatus };
   }
-  const runtime = await fetchRuntime();
-  return {
-    phase: runtime.task?.phase ?? (runtime.head.active ? 'doing' : 'ready'),
-    reason: runtime.message || runtime.head.reason || runtime.voice.reason,
-    mode: runtime.mode,
-    head_control_active: runtime.head.enabled,
-    voice_active: runtime.voice.enabled,
-    is_paused: runtime.task?.phase === 'paused' || runtime.head.phase === 'paused',
-    session_id: runtime.head.sessionId,
-  };
+  return statusFromRuntime(await fetchRuntime());
 }
 
 export async function setMode(mode: 'guide' | 'assist' | 'agent'): Promise<void> {
@@ -212,7 +196,7 @@ export async function startWindowDrag(): Promise<void> {
 
 export async function openGitHub(): Promise<void> {
   if (isTauri) await invoke('gui_open_github');
-  else window.open('https://github.com/justhenix/kaji', '_blank', 'noopener,noreferrer');
+  else window.open('https://github.com/zenagf/kaji-backup', '_blank', 'noopener,noreferrer');
 }
 
 export async function calibrate(): Promise<void> {
@@ -251,20 +235,6 @@ export async function fetchRuntime(): Promise<RuntimeSnapshot> {
 }
 
 export type RuntimeUnlisten = (() => void) & { ready: Promise<void> };
-
-export interface ShortcutStatus { id: number; label: string; keys: string; available: boolean; reason: string | null }
-
-export async function fetchShortcutStatus(): Promise<ShortcutStatus[] | null> {
-  return isTauri ? invoke<ShortcutStatus[]>('gui_shortcut_status') : null;
-}
-
-export function onShortcutError(callback: (message: string) => void): () => void {
-  let active = true;
-  let stop: (() => void) | undefined;
-  if (isTauri) void listen<string>('kaji:shortcut-error', event => { if (active) callback(event.payload); })
-    .then(unlisten => { if (active) stop = unlisten; else unlisten(); }).catch(() => {});
-  return () => { active = false; stop?.(); };
-}
 
 export function onRuntimeUpdate(callback: (snapshot: RuntimeSnapshot) => void, onInitialError?: (error: unknown) => void): RuntimeUnlisten {
   let active = true;

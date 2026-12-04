@@ -24,6 +24,7 @@ use windows::Win32::{
         JobObjects::*,
         Ole::*,
         Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        Variant::VARIANT,
     },
     UI::{Accessibility::*, Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
 };
@@ -111,6 +112,9 @@ pub enum Request {
         point: Point,
     },
     Inspect {
+        hwnd: isize,
+    },
+    InspectRibbon {
         hwnd: isize,
     },
     Resolve {
@@ -251,8 +255,15 @@ pub enum Response {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DwellTarget {
     pub hwnd: isize,
+    pub pid: u32,
     pub runtime_id: Vec<i32>,
     pub rect: Rect,
+}
+
+impl DwellTarget {
+    pub fn same_control(&self, other: &Self) -> bool {
+        self.hwnd == other.hwnd && self.pid == other.pid && self.runtime_id == other.runtime_id
+    }
 }
 
 pub struct Inspector {
@@ -268,6 +279,16 @@ impl Default for Inspector {
     }
 }
 impl Inspector {
+    pub(crate) fn inspect_ribbon(&self, hwnd: isize) -> Result<Snapshot> {
+        let Response::Snapshot(snapshot) = self.call_checked(
+            Request::InspectRibbon { hwnd },
+            Duration::from_secs(4),
+            || Ok(()),
+        )? else {
+            return Err("invalid Ribbon response".into());
+        };
+        Ok(snapshot)
+    }
     pub fn hit_test(&self, point: Point) -> Result<Option<DwellTarget>> {
         let Response::HitTarget { target } = self.call_checked(
             Request::HitTest { point },
@@ -571,22 +592,60 @@ fn same_or_child(
         false
     }
 }
+fn element_cache(automation: &IUIAutomation) -> Result<IUIAutomationCacheRequest> {
+    unsafe {
+        let cache = automation.CreateCacheRequest().map_err(|e| e.to_string())?;
+        for property in [
+            UIA_IsPasswordPropertyId,
+            UIA_NamePropertyId,
+            UIA_AutomationIdPropertyId,
+            UIA_ControlTypePropertyId,
+            UIA_IsEnabledPropertyId,
+            UIA_IsOffscreenPropertyId,
+            UIA_BoundingRectanglePropertyId,
+            UIA_ValueValuePropertyId,
+            UIA_ValueIsReadOnlyPropertyId,
+            UIA_LegacyIAccessibleValuePropertyId,
+            UIA_ToggleToggleStatePropertyId,
+            UIA_SelectionItemIsSelectedPropertyId,
+            UIA_ScrollHorizontalScrollPercentPropertyId,
+            UIA_ScrollVerticalScrollPercentPropertyId,
+        ] {
+            cache.AddProperty(property).map_err(|e| e.to_string())?;
+        }
+        for pattern in [
+            UIA_InvokePatternId,
+            UIA_ValuePatternId,
+            UIA_LegacyIAccessiblePatternId,
+            UIA_TogglePatternId,
+            UIA_SelectionItemPatternId,
+            UIA_ScrollPatternId,
+        ] {
+            cache.AddPattern(pattern).map_err(|e| e.to_string())?;
+        }
+        Ok(cache)
+    }
+}
 fn read_element(
     automation: &IUIAutomation,
     element: &IUIAutomationElement,
+    cache: &IUIAutomationCacheRequest,
     base: &Identity,
     displays: &[Rect],
 ) -> Result<Element> {
     unsafe {
+        let element = &element
+            .BuildUpdatedCache(cache)
+            .map_err(|e| e.to_string())?;
         let password = element
-            .CurrentIsPassword()
+            .CachedIsPassword()
             .map_err(|e| e.to_string())?
             .as_bool();
         let name = if password {
             String::new()
         } else {
             element
-                .CurrentName()
+                .CachedName()
                 .map(|s| s.to_string())
                 .unwrap_or_default()
                 .chars()
@@ -597,36 +656,36 @@ fn read_element(
             None
         } else {
             element
-                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                .and_then(|pattern| pattern.CurrentValue())
+                .GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .and_then(|pattern| pattern.CachedValue())
                 .or_else(|_| {
                     element
-                        .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                        .GetCachedPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
                             UIA_LegacyIAccessiblePatternId,
                         )
-                        .and_then(|pattern| pattern.CurrentValue())
+                        .and_then(|pattern| pattern.CachedValue())
                 })
                 .ok()
                 .map(|s| s.to_string().chars().take(4096).collect())
         };
         let automation_id = element
-            .CurrentAutomationId()
+            .CachedAutomationId()
             .map(|s| s.to_string())
             .unwrap_or_default()
             .chars()
             .take(256)
             .collect::<String>();
-        let control_type = element.CurrentControlType().map_err(|e| e.to_string())?.0;
+        let control_type = element.CachedControlType().map_err(|e| e.to_string())?.0;
         let enabled = element
-            .CurrentIsEnabled()
+            .CachedIsEnabled()
             .map_err(|e| e.to_string())?
             .as_bool();
         let offscreen = element
-            .CurrentIsOffscreen()
+            .CachedIsOffscreen()
             .map_err(|e| e.to_string())?
             .as_bool();
         let rect = element
-            .CurrentBoundingRectangle()
+            .CachedBoundingRectangle()
             .ok()
             .map(|r| Rect {
                 left: r.left,
@@ -643,30 +702,31 @@ fn read_element(
         });
         let clickable = if !password && enabled && !offscreen && identity.is_some() {
             rect.and_then(|rect| {
-                let mut p = POINT::default();
-                let candidate = if element.GetClickablePoint(&mut p).is_ok_and(|b| b.as_bool()) {
-                    Point {
-                        x: p.x as f64,
-                        y: p.y as f64,
+                    let mut p = POINT::default();
+                    let candidate = if element.GetClickablePoint(&mut p).is_ok_and(|b| b.as_bool())
+                    {
+                        Point {
+                            x: p.x as f64,
+                            y: p.y as f64,
+                        }
+                    } else {
+                        rect.center()
+                    };
+                    if !rect.contains(candidate)
+                        || !displays.iter().any(|r| r.contains(candidate))
+                        || native::window_at(candidate) != base.hwnd
+                    {
+                        return None;
                     }
-                } else {
-                    rect.center()
-                };
-                if !rect.contains(candidate)
-                    || !displays.iter().any(|r| r.contains(candidate))
-                    || native::window_at(candidate) != base.hwnd
-                {
-                    return None;
-                }
-                automation
-                    .ElementFromPoint(POINT {
-                        x: candidate.x as i32,
-                        y: candidate.y as i32,
-                    })
-                    .ok()
-                    .filter(|hit| same_or_child(automation, element, hit.clone()))
-                    .map(|_| candidate)
-            })
+                    automation
+                        .ElementFromPoint(POINT {
+                            x: candidate.x as i32,
+                            y: candidate.y as i32,
+                        })
+                        .ok()
+                        .filter(|hit| same_or_child(automation, element, hit.clone()))
+                        .map(|_| candidate)
+                })
         } else {
             None
         };
@@ -682,33 +742,33 @@ fn read_element(
             offscreen,
             supports_invoke: !password
                 && (element
-                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    .GetCachedPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
                     .is_ok()
                     || taskbar_slot(automation, element, base).is_some()),
             supports_set_value: !password
                 && element
-                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                    .is_ok_and(|p| p.CurrentIsReadOnly().is_ok_and(|b| !b.as_bool())),
+                    .GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .is_ok_and(|p| p.CachedIsReadOnly().is_ok_and(|b| !b.as_bool())),
             supports_toggle: !password
                 && element
-                    .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                    .GetCachedPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
                     .is_ok(),
             supports_select: !password
                 && element
-                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    .GetCachedPatternAs::<IUIAutomationSelectionItemPattern>(
                         UIA_SelectionItemPatternId,
                     )
                     .is_ok(),
             supports_scroll: !password
                 && element
-                    .GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                    .GetCachedPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
                     .is_ok(),
             toggle_state: if password {
                 None
             } else {
                 element
-                    .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-                    .and_then(|p| p.CurrentToggleState())
+                    .GetCachedPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                    .and_then(|p| p.CachedToggleState())
                     .ok()
                     .map(|state| {
                         if state == ToggleState_On {
@@ -725,10 +785,10 @@ fn read_element(
                 None
             } else {
                 element
-                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    .GetCachedPatternAs::<IUIAutomationSelectionItemPattern>(
                         UIA_SelectionItemPatternId,
                     )
-                    .and_then(|p| p.CurrentIsSelected())
+                    .and_then(|p| p.CachedIsSelected())
                     .ok()
                     .map(|b| b.as_bool())
             },
@@ -736,8 +796,8 @@ fn read_element(
                 None
             } else {
                 element
-                    .GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
-                    .and_then(|p| p.CurrentHorizontalScrollPercent())
+                    .GetCachedPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                    .and_then(|p| p.CachedHorizontalScrollPercent())
                     .ok()
                     .filter(|v| v.is_finite() && *v >= 0.0)
             },
@@ -745,8 +805,8 @@ fn read_element(
                 None
             } else {
                 element
-                    .GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
-                    .and_then(|p| p.CurrentVerticalScrollPercent())
+                    .GetCachedPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                    .and_then(|p| p.CachedVerticalScrollPercent())
                     .ok()
                     .filter(|v| v.is_finite() && *v >= 0.0)
             },
@@ -925,6 +985,7 @@ fn dwell_control(control_type: i32, actionable: bool, focusable: bool) -> bool {
             | 50019
             | 50024
             | 50027
+            | 50029
             | 50031
     ) && (actionable || focusable)
 }
@@ -934,7 +995,8 @@ fn hit_target(automation: &IUIAutomation, point: Point) -> Result<Option<DwellTa
         return Err("invalid hit-test point".into());
     }
     let hwnd = native::window_at(point);
-    if hwnd == 0 {
+    let pid = native::window_pid(hwnd);
+    if hwnd == 0 || pid == 0 {
         return Ok(None);
     }
     unsafe {
@@ -947,11 +1009,19 @@ fn hit_target(automation: &IUIAutomation, point: Point) -> Result<Option<DwellTa
         let root = automation
             .ElementFromHandle(HWND(hwnd as _))
             .map_err(|e| e.to_string())?;
-        if !same_or_child(automation, &root, element.clone()) {
-            return Ok(None);
-        }
-        let walker = automation.ControlViewWalker().map_err(|e| e.to_string())?;
-        for _ in 0..6 {
+        let walker = automation.RawViewWalker().map_err(|e| e.to_string())?;
+        let mut candidate = None;
+        for _ in 0..32 {
+            if automation.CompareElements(&root, &element).is_ok_and(|b| b.as_bool()) {
+                return Ok(candidate.filter(|_| {
+                    native::window_at(point) == hwnd && native::window_pid(hwnd) == pid
+                }));
+            }
+            if candidate.is_some() {
+                let Ok(parent) = walker.GetParentElement(&element) else { break; };
+                element = parent;
+                continue;
+            }
             if !element
                 .CurrentIsEnabled()
                 .map_err(|e| e.to_string())?
@@ -972,11 +1042,9 @@ fn hit_target(automation: &IUIAutomation, point: Point) -> Result<Option<DwellTa
                 right: r.right,
                 bottom: r.bottom,
             };
-            if !rect.valid() || !rect.contains(point) {
-                return Ok(None);
-            }
             let kind = element.CurrentControlType().map_err(|e| e.to_string())?.0;
-            let actionable = [
+            let focusable = element.CurrentIsKeyboardFocusable().is_ok_and(|v| v.as_bool());
+            let actionable = rect.contains(point) && [
                 UIA_InvokePatternId,
                 UIA_TogglePatternId,
                 UIA_SelectionItemPatternId,
@@ -986,24 +1054,22 @@ fn hit_target(automation: &IUIAutomation, point: Point) -> Result<Option<DwellTa
             ]
             .iter()
             .any(|id| element.GetCurrentPattern(*id).is_ok());
-            if dwell_control(
-                kind,
-                actionable,
-                element
-                    .CurrentIsKeyboardFocusable()
-                    .is_ok_and(|v| v.as_bool()),
-            ) {
-                if native::window_at(point) != hwnd {
-                    return Ok(None);
-                }
-                return Ok(Some(DwellTarget {
+            let named_legacy_control = matches!(kind, 50025 | 50026)
+                && focusable
+                && element.CurrentName().is_ok_and(|name| !name.is_empty())
+                && element.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                    UIA_LegacyIAccessiblePatternId,
+                ).and_then(|pattern| pattern.CurrentDefaultAction()).is_ok_and(|action| !action.is_empty());
+            if rect.contains(point) && (dwell_control(kind, actionable, focusable) || named_legacy_control) {
+                candidate = Some(DwellTarget {
                     hwnd,
+                    pid,
                     runtime_id: runtime_id(&element)?,
                     rect,
-                }));
+                });
             }
             // A text label can belong to a button; never promote a page or window into a target.
-            if matches!(kind, 50030 | 50032 | 50033) {
+            if candidate.is_none() && matches!(kind, 50030 | 50032 | 50033) {
                 return Ok(None);
             }
             let Ok(parent) = walker.GetParentElement(&element) else {
@@ -1031,7 +1097,7 @@ pub(crate) fn execute_with_permission(request: Request, allow_actions: bool) -> 
         }
         let hwnd = match &request {
             Request::HitTest { .. } => unreachable!(),
-            Request::Inspect { hwnd } => *hwnd,
+            Request::Inspect { hwnd } | Request::InspectRibbon { hwnd } => *hwnd,
             Request::Resolve { identity } | Request::Act { identity, .. } => identity.hwnd,
         };
         if hwnd == 0 {
@@ -1064,7 +1130,7 @@ pub(crate) fn execute_with_permission(request: Request, allow_actions: bool) -> 
         }
         let walker = automation.ControlViewWalker().map_err(|e| e.to_string())?;
         let displays = native::monitors()?;
-        let mut queue = VecDeque::from([(root.clone(), 0usize)]);
+        let cache = element_cache(&automation)?;
         let mut elements = Vec::new();
         let mut visited = 0;
         let mut skipped = 0;
@@ -1077,6 +1143,38 @@ pub(crate) fn execute_with_permission(request: Request, allow_actions: bool) -> 
                 .unwrap_or_default()
                 .as_nanos()
         );
+        let mut queue = VecDeque::new();
+        if matches!(request, Request::InspectRibbon { .. }) {
+            let find = |scope: &IUIAutomationElement, property, value: &str| {
+                let condition = automation.CreatePropertyCondition(property, &VARIANT::from(value))?;
+                scope.FindFirst(TreeScope_Descendants, &condition)
+            };
+            let ribbon = find(&root, UIA_NamePropertyId, "Ribbon");
+            if let Ok(ribbon) = ribbon {
+                if let Ok(tab) = find(&ribbon, UIA_AutomationIdPropertyId, "TabInsert")
+                    && let Ok(tab) = read_element(&automation, &tab, &cache, &base, &displays)
+                {
+                    if tab.selected == Some(true)
+                        && let Ok(gallery) = find(&ribbon, UIA_AutomationIdPropertyId, "ChartTypeColumnInsertGallery")
+                        && let Ok(gallery) = read_element(&automation, &gallery, &cache, &base, &displays)
+                    {
+                        elements.push(gallery);
+                    }
+                    elements.push(tab);
+                }
+            }
+            if let Ok(menu) = find(&root, UIA_NamePropertyId, "&Insert Column or Bar Chart") {
+                if let Ok(item) = find(&menu, UIA_NamePropertyId, "Clustered Bar")
+                    && let Ok(item) = read_element(&automation, &item, &cache, &base, &displays)
+                {
+                    elements.push(item);
+                } else if let Ok(menu) = read_element(&automation, &menu, &cache, &base, &displays) {
+                    elements.push(menu);
+                }
+            }
+        } else {
+            queue.push_back((root.clone(), 0usize));
+        }
         while let Some((element, depth)) = queue.pop_front() {
             if visited >= LIMIT {
                 truncated = true;
@@ -1085,7 +1183,8 @@ pub(crate) fn execute_with_permission(request: Request, allow_actions: bool) -> 
             visited += 1;
             if let Request::Resolve { identity } | Request::Act { identity, .. } = &request {
                 if runtime_id(&element).is_ok_and(|id| id == identity.runtime_id) {
-                    let mut current = read_element(&automation, &element, &base, &displays)?;
+                    let mut current =
+                        read_element(&automation, &element, &cache, &base, &displays)?;
                     if current.automation_id != identity.automation_id
                         || current.control_type != identity.control_type
                     {
@@ -1112,7 +1211,7 @@ pub(crate) fn execute_with_permission(request: Request, allow_actions: bool) -> 
                     return Ok(Response::Element(current));
                 }
             } else {
-                match read_element(&automation, &element, &base, &displays) {
+                match read_element(&automation, &element, &cache, &base, &displays) {
                     Ok(mut e) => {
                         e.id = format!("{snapshot_id}:{}", elements.len());
                         elements.push(e);

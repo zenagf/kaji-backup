@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { setupSliderFill } from '../ipc';
 import { store } from '../store';
 
@@ -14,7 +15,7 @@ export function renderAppearancePage(): HTMLElement {
         <i class="ri-macbook-line"></i>
       </div>
       <div class="header-text-group">
-        <h2 class="header-title">Appearance</h2>
+        <h2 class="header-title">${t("Appearance")}</h2>
 
       </div>
     </div>
@@ -24,27 +25,27 @@ export function renderAppearancePage(): HTMLElement {
       <div class="appearance-theme-grid">
         <!-- Left: Theme Selection -->
         <div>
-          <div class="kaji-card-title" >Theme</div>
+          <div class="kaji-card-title" >${t("Theme")}</div>
 
           <div class="theme-options-row">
             <div class="theme-card ${settings.theme === 'light' ? 'active' : ''}" data-theme="light">
               <div class="theme-preview light"></div>
-              <div class="theme-label">Light</div>
+              <div class="theme-label">${t("Light")}</div>
             </div>
             <div class="theme-card ${settings.theme === 'dark' ? 'active' : ''}" data-theme="dark">
               <div class="theme-preview dark"></div>
-              <div class="theme-label">Dark</div>
+              <div class="theme-label">${t("Dark")}</div>
             </div>
             <div class="theme-card ${settings.theme === 'system' ? 'active' : ''}" data-theme="system">
               <div class="theme-preview system"></div>
-              <div class="theme-label">System</div>
+              <div class="theme-label">${t("System")}</div>
             </div>
           </div>
         </div>
 
         <!-- Right: Accent Color -->
         <div class="appearance-accent">
-          <div class="kaji-card-title" >Accent color</div>
+          <div class="kaji-card-title" >${t("Accent color")}</div>
 
           <div class="swatches-row">
             <div class="swatch-circle swatch-blue ${settings.accent_color === 'blue' ? 'active' : ''}" data-color="blue"></div>
@@ -59,12 +60,12 @@ export function renderAppearancePage(): HTMLElement {
 
     <!-- Composer (Control Bar) Card -->
     <div class="kaji-card">
-      <div class="kaji-card-title" >Composer (control bar)</div>
+      <div class="kaji-card-title" >${t("Composer (control bar)")}</div>
 
 
       <!-- Position Choices -->
       <div style="display: flex; align-items: center; gap: 16px; margin-bottom: 10px;">
-        <span style="font-size: 13.5px; font-weight: 500; min-width: 60px;">Position</span>
+        <span style="font-size: 13.5px; font-weight: 500; min-width: 60px;">${t("Position")}</span>
         <div class="composer-pos-grid" style="flex: 1;">
           <div class="composer-pos-card ${settings.composer_position === 'top' ? 'active' : ''}" data-pos="top">
             <div class="composer-preview-box">
@@ -73,7 +74,7 @@ export function renderAppearancePage(): HTMLElement {
             <div style="display: flex; align-items: center; gap: 8px;">
               <span class="position-radio"></span>
 
-              <span style="font-size: 13px; font-weight: 600;">Top island</span>
+              <span style="font-size: 13px; font-weight: 600;">${t("Top island")}</span>
             </div>
           </div>
 
@@ -84,7 +85,7 @@ export function renderAppearancePage(): HTMLElement {
             <div style="display: flex; align-items: center; gap: 8px;">
               <span class="position-radio"></span>
 
-              <span style="font-size: 13px; font-weight: 600;">Floating window</span>
+              <span style="font-size: 13px; font-weight: 600;">${t("Floating window")}</span>
             </div>
           </div>
 
@@ -95,7 +96,7 @@ export function renderAppearancePage(): HTMLElement {
             <div style="display: flex; align-items: center; gap: 8px;">
               <span class="position-radio"></span>
 
-              <span style="font-size: 13px; font-weight: 600;">Taskbar dock</span>
+              <span style="font-size: 13px; font-weight: 600;">${t("Taskbar dock")}</span>
             </div>
           </div>
         </div>
@@ -105,18 +106,18 @@ export function renderAppearancePage(): HTMLElement {
       <div class="appearance-sliders settings-group">
         <div style="display: flex; align-items: center; gap: 12px;">
           <i class="ri-aspect-ratio-line" style="color: var(--kaji-blue); font-size: 18px;"></i>
-          <span style="font-size: 13.5px; font-weight: 500; min-width: 40px;">Size</span>
+          <span style="font-size: 13.5px; font-weight: 500; min-width: 40px;">${t("Size")}</span>
           <div class="kaji-slider-wrap" style="flex: 1;">
-            <input type="range" min="50" max="150" value="${settings.composer_size}" class="kaji-slider" id="app-size-slider" aria-label="Composer size" />
+            <input type="range" min="50" max="150" value="${settings.composer_size}" class="kaji-slider" id="app-size-slider" aria-label="${t("Composer size")}" />
             <div class="slider-val-box" id="app-size-val">${settings.composer_size}%</div>
           </div>
         </div>
 
         <div style="display: flex; align-items: center; gap: 12px;">
           <i class="ri-drop-line" style="color: var(--kaji-blue); font-size: 18px;"></i>
-          <span style="font-size: 13.5px; font-weight: 500; min-width: 50px;">Opacity</span>
+          <span style="font-size: 13.5px; font-weight: 500; min-width: 50px;">${t("Opacity")}</span>
           <div class="kaji-slider-wrap" style="flex: 1;">
-            <input type="range" min="20" max="100" value="${settings.composer_opacity}" class="kaji-slider" id="app-opacity-slider" aria-label="Composer opacity" />
+            <input type="range" min="20" max="100" value="${settings.composer_opacity}" class="kaji-slider" id="app-opacity-slider" aria-label="${t("Composer opacity")}" />
             <div class="slider-val-box" id="app-opacity-val">${settings.composer_opacity}%</div>
           </div>
         </div>
@@ -125,7 +126,7 @@ export function renderAppearancePage(): HTMLElement {
 
     <!-- Overlay & Cursor Card -->
     <div class="kaji-card">
-      <div class="kaji-card-title" >Overlay & Cursor</div>
+      <div class="kaji-card-title" >${t("Overlay & Cursor")}</div>
 
 
       <!-- Row 1: Action highlight | Cursor effect -->
@@ -134,12 +135,12 @@ export function renderAppearancePage(): HTMLElement {
           <div class="settings-row-info">
             <div class="settings-row-icon"><i class="ri-focus-3-line"></i></div>
             <div class="settings-row-text">
-              <div class="settings-row-label">Action highlight</div>
+              <div class="settings-row-label">${t("Action highlight")}</div>
 
             </div>
           </div>
           <label class="toggle-switch">
-            <input type="checkbox" id="app-highlight-toggle" aria-label="Action highlight" ${settings.action_highlight ? 'checked' : ''} />
+            <input type="checkbox" id="app-highlight-toggle" aria-label="${t("Action highlight")}" ${settings.action_highlight ? 'checked' : ''} />
             <span class="toggle-slider"></span>
           </label>
         </div>
@@ -148,12 +149,12 @@ export function renderAppearancePage(): HTMLElement {
           <div class="settings-row-info">
             <div class="settings-row-icon"><i class="ri-cursor-line"></i></div>
             <div class="settings-row-text">
-              <div class="settings-row-label">Cursor effect</div>
+              <div class="settings-row-label">${t("Cursor effect")}</div>
 
             </div>
           </div>
           <label class="toggle-switch">
-            <input type="checkbox" id="app-cursor-toggle" aria-label="Cursor effect" ${settings.cursor_effect ? 'checked' : ''} />
+            <input type="checkbox" id="app-cursor-toggle" aria-label="${t("Cursor effect")}" ${settings.cursor_effect ? 'checked' : ''} />
             <span class="toggle-slider"></span>
           </label>
         </div>
@@ -165,18 +166,18 @@ export function renderAppearancePage(): HTMLElement {
           <div class="settings-row-info">
             <div class="settings-row-icon"><i class="ri-eye-line"></i></div>
             <div class="settings-row-text">
-              <div class="settings-row-label">Overlay style</div>
+              <div class="settings-row-label">${t("Overlay style")}</div>
             </div>
           </div>
           <div class="segmented-control" id="app-overlay-seg">
             <button class="segmented-btn ${settings.overlay_style === 'subtle' ? 'active' : ''}" data-val="subtle">
-              Subtle
+              ${t("Subtle")}
             </button>
             <button class="segmented-btn ${settings.overlay_style === 'clear' ? 'active' : ''}" data-val="clear">
-              Clear
+              ${t("Clear")}
             </button>
             <button class="segmented-btn ${settings.overlay_style === 'off' ? 'active' : ''}" data-val="off">
-              Off
+              ${t("Off")}
             </button>
           </div>
         </div>
@@ -196,7 +197,7 @@ export function renderAppearancePage(): HTMLElement {
         const cVal = c.getAttribute('data-theme');
         c.className = `theme-card ${cVal === themeVal ? 'active' : ''}`;
         const lbl = c.querySelector('.theme-label');
-        if (lbl) lbl.textContent = `${cVal?.charAt(0).toUpperCase()}${cVal?.slice(1)}`;
+        if (lbl && cVal) lbl.textContent = t(cVal.charAt(0).toUpperCase() + cVal.slice(1));
       });
     };
   });
@@ -257,7 +258,7 @@ export function renderAppearancePage(): HTMLElement {
       overlayBtns.forEach((b) => {
         const bVal = b.getAttribute('data-val');
         b.className = `segmented-btn ${bVal === val ? 'active' : ''}`;
-        b.textContent = `${bVal?.charAt(0).toUpperCase()}${bVal?.slice(1)}`;
+        if (bVal) b.textContent = t(bVal.charAt(0).toUpperCase() + bVal.slice(1));
       });
     };
   });

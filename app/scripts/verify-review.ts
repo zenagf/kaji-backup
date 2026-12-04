@@ -26,7 +26,7 @@ await fixture.goto(`http://127.0.0.1:${fixtureServer.port}`);
 const profile = await mkdtemp(join(tmpdir(),'kaji-review-'));
 await mkdir(join(profile,'roaming/Kaji'),{recursive:true});
 await Bun.write(join(profile,'roaming/Kaji/settings.json'),JSON.stringify({
-  ...DEFAULT_SETTINGS,model:'Kaji Pro',startup_open:'composer',theme:'dark',
+  ...DEFAULT_SETTINGS,model:'ag/gemini-3.8-flash-high',startup_open:'composer',theme:'dark',
   permission_input:true,enable_head_control:false,voice_activation:false,voice_feedback:false,
 }));
 const probe = createServer();
@@ -86,19 +86,11 @@ try {
   await expect(composer).toHaveURL(/index\.html$/);
   await composer.getByRole('button',{name:'Settings',exact:true}).click();
   await composer.getByRole('button',{name:'AI & Models',exact:true}).click();
-  for (const [label,value] of [['Gemini 3.8 Flash · Medium','ag/gemini-3.8-flash-medium'],['Gemini 3.8 Flash · High','ag/gemini-3.8-flash-high'],['DeepSeek V4.1 Flash','Kaji Pro']]) {
-    await composer.getByRole('combobox',{name:'Model',exact:true}).click();
-    await composer.getByRole('option',{name:label,exact:true}).click();
-    await expect(composer.getByRole('combobox',{name:'Model',exact:true})).toHaveText(label);
-    await composer.getByRole('button',{name:'Save changes',exact:true}).click();
-    await expect.poll(()=>composer.evaluate(()=>(window as any).__TAURI_INTERNALS__.invoke('gui_get_settings')).then((settings:any)=>settings.model)).toBe(value);
-    await composer.reload();
-    await composer.getByRole('button',{name:'AI & Models',exact:true}).click();
-    await expect(composer.getByRole('combobox',{name:'Model',exact:true})).toHaveText(label);
-  }
+  await expect(composer.getByText('DeepSeek V4.1 Flash', { exact: true }).first()).toBeVisible();
+  await expect(composer.getByText(/Gemini/)).toHaveCount(0);
+  await expect.poll(()=>composer.evaluate(()=>(window as any).__TAURI_INTERNALS__.invoke('gui_get_settings')).then((settings:any)=>settings.model)).toBe(DEFAULT_SETTINGS.model);
   await composer.screenshot({path:resolve('app/verification/screenshots/native-model-picker.png')});
-  await expect(composer.getByRole('combobox',{name:'Model',exact:true})).toHaveText('DeepSeek V4.1 Flash');
-  const report={passed:true,time:new Date().toISOString(),...(!pickerOnly?{newTabNoApproval:true,newTabOpenedOnce:true,criticalActionBlocked:true,rejectedActionNotExecuted:true}:{}),modelPickerPersists:true,model:'deepseek-v4.1-flash'};
+  const report={passed:true,time:new Date().toISOString(),...(!pickerOnly?{newTabNoApproval:true,newTabOpenedOnce:true,criticalActionBlocked:true,rejectedActionNotExecuted:true}:{}),modelMigrated:true,model:DEFAULT_SETTINGS.model};
   await writeFile(resolve(`app/verification/${pickerOnly?'model-picker':'review'}-live.json`),JSON.stringify(report,null,2));
   console.log(JSON.stringify(report));
 } catch(error) {

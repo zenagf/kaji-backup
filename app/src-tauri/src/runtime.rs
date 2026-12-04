@@ -2,6 +2,7 @@ use crate::{
     Result,
     agent_process::{AgentProcess, DesktopHostInput, DesktopHostOutput},
     assist::{Assist, Mode},
+    demo,
     desktop::DesktopManager,
     document_worker::{DocumentJob, DocumentOperation, DocumentWorker},
     engine::Engine,
@@ -11,9 +12,11 @@ use crate::{
         self, ConversationRecord, ConversationSummary, HistoryStore, MessageRole, Retention,
     },
     native::{self, InputHost, Rect},
+    offline_voice,
     overlay::{self, Viewport},
     sensor::SensorSession,
     uia::Action,
+    voice_commands::{self, Command as VoiceCommand},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -242,8 +245,8 @@ pub struct VoiceState {
     pub reason: String,
     pub audio_level: f64,
     pub transcript: String,
-    #[serde(default)]
-    pub pending_speech: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture_mode: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -266,39 +269,13 @@ pub struct OverlayState {
     pub target: Option<Rect>,
     pub target_label: String,
     pub dwell_progress: f64,
+    pub dwell_rect: Option<Rect>,
     pub cursor_enabled: bool,
     pub highlight_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub viewport: Option<Viewport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub monitor_scale_factor: Option<f64>,
-}
-
-impl OverlayState {
-    fn point_at(&mut self, cursor: &crate::assist::IntentCursor) {
-        self.mode = OverlayMode::Task;
-        self.point = Some(cursor.point);
-        self.target = Some(cursor.target);
-        let name = one_line(&cursor.target_name);
-        self.target_label = if name.trim().is_empty() {
-            "Next control".into()
-        } else {
-            format!("Next: {}", name.chars().take(100).collect::<String>())
-        };
-        self.dwell_progress = 0.;
-    }
-
-    fn clear_target(&mut self) {
-        self.mode = if self.cursor_enabled || self.highlight_enabled {
-            OverlayMode::Follow
-        } else {
-            OverlayMode::Hidden
-        };
-        self.point = None;
-        self.target = None;
-        self.target_label.clear();
-        self.dwell_progress = 0.;
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -377,6 +354,7 @@ pub struct RuntimeSnapshot {
     pub question: Option<PendingQuestion>,
     pub message: String,
     pub head: HeadState,
+    pub attachments: Vec<ArtifactReference>,
     pub voice: VoiceState,
     pub overlay: OverlayState,
     pub layout: LayoutState,
@@ -446,12 +424,16 @@ pub enum RuntimeAction {
         #[serde(default)]
         immediate: bool,
     },
+    #[serde(rename = "listen.submit")]
+    ListenSubmit,
     Dwell {
         enabled: bool,
     },
     Calibrate,
     #[serde(rename = "file.select")]
     FileSelect,
+    #[serde(rename = "file.remove")]
+    FileRemove,
     #[serde(rename = "document.select")]
     DocumentSelect,
     #[serde(rename = "layout.restore")]
@@ -611,6 +593,7 @@ struct RuntimeInner {
     user_window_id: Option<String>,
     capture: Option<CaptureLease>,
     desktop_approval: Option<DesktopApproval>,
+    demo_delete: Option<(demo::FolderRun, Instant)>,
     physical_needs_verification: bool,
     uia_attempted: bool,
     resume_head: bool,
@@ -627,6 +610,7 @@ pub struct RuntimeManager {
     sensor_session: Arc<Mutex<SensorSession>>,
     agent: Mutex<Option<Arc<AgentProcess>>>,
     app: Mutex<Option<AppHandle>>,
+    presented_overlay: Mutex<Option<OverlayState>>,
     audio_inflight: Mutex<HashSet<String>>,
     speech_cache: SpeechCache,
     inner: Mutex<RuntimeInner>,
@@ -656,6 +640,7 @@ impl RuntimeManager {
                 task: None,
                 question: None,
                 message: "Ready".into(),
+                attachments: Vec::new(),
                 head: HeadState {
                     enabled: false,
                     active: false,
@@ -675,10 +660,10 @@ impl RuntimeManager {
                     reason: "Voice starts when enabled".into(),
                     audio_level: 0.0,
                     transcript: String::new(),
-                    pending_speech: None,
+                    capture_mode: None,
                 },
                 overlay: OverlayState {
-                    mode: if cursor_enabled || settings.action_highlight {
+                    mode: if cursor_enabled {
                         OverlayMode::Follow
                     } else {
                         OverlayMode::Hidden
@@ -687,6 +672,7 @@ impl RuntimeManager {
                     target: None,
                     target_label: String::new(),
                     dwell_progress: 0.0,
+                    dwell_rect: None,
                     cursor_enabled,
                     highlight_enabled: settings.action_highlight,
                     viewport: None,
@@ -704,6 +690,7 @@ impl RuntimeManager {
             user_window_id: None,
             capture: None,
             desktop_approval: None,
+            demo_delete: None,
             physical_needs_verification: false,
             uia_attempted: false,
             resume_head: false,
@@ -719,6 +706,7 @@ impl RuntimeManager {
             sensor_session,
             agent: Mutex::new(None),
             app: Mutex::new(None),
+            presented_overlay: Mutex::new(None),
             audio_inflight: Mutex::new(HashSet::new()),
             speech_cache: Arc::new(Mutex::new(HashMap::new())),
             inner: Mutex::new(inner),
@@ -731,6 +719,338 @@ impl RuntimeManager {
         }
     }
 
+    pub fn start_demo_shortcuts(
+        self: &Arc<Self>,
+        show_composer: impl Fn() -> Result<()> + Send + Sync + 'static,
+    ) -> Result<()> {
+        let runtime = Arc::downgrade(self);
+        let show_composer = Arc::new(show_composer);
+        demo::hotkeys(move |mode| {
+            if let Some(runtime) = runtime.upgrade() {
+                let show_composer = show_composer.clone();
+                thread::spawn(move || {
+                    if let Err(error) = show_composer().and_then(|()| runtime.run_demo(mode)) {
+                        eprintln!("Kaji demo shortcut: {error}");
+                        demo::show_error(&error);
+                    }
+                });
+            }
+        })
+    }
+
+    fn run_demo(&self, mode: Mode) -> Result<()> {
+        let settings = self.gui.get_settings()?;
+        if !settings.enable_shortcuts {
+            return Err("Turn on Shortcuts in Kaji Settings to run the demo.".into());
+        }
+        self.require_app_integration()?;
+        if mode != Mode::Guide
+            && (!self.input.input_permission
+                || !settings.permission_input
+                || !settings.capabilities_actions)
+        {
+            return Err("Enable computer actions before running an Assist or Agent demo.".into());
+        }
+        if self.gui.is_paused.lock().is_ok_and(|paused| *paused) {
+            return Err("Resume Kaji before running a demo.".into());
+        }
+        native::interactive_desktop()?;
+        self.expire_demo_approval();
+        let pending = {
+            let inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
+            inner
+                .demo_delete
+                .as_ref()
+                .zip(inner.snapshot.question.as_ref())
+                .map(|((folder, expires), question)| (folder.clone(), *expires, question.clone()))
+        };
+        if let Some((folder, expires, question)) = pending {
+            if mode == Mode::Agent {
+                let authorize = || {
+                    if Instant::now() >= expires
+                        || self.input.signals.emergency.load(Ordering::SeqCst)
+                        || !self.inner.lock().is_ok_and(|inner| {
+                            inner
+                                .snapshot
+                                .question
+                                .as_ref()
+                                .is_some_and(|current| current.id == question.id)
+                        })
+                    {
+                        return Err(
+                            "The approval has ended. Press Ctrl+Alt+M to start a new demo.".into(),
+                        );
+                    }
+                    Ok(())
+                };
+                folder.foreground(&self.desktop, &authorize)?;
+                let mut inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
+                if let Some(current) = inner
+                    .snapshot
+                    .question
+                    .as_mut()
+                    .filter(|current| current.id == question.id)
+                {
+                    current.id = new_id("demo-approval");
+                    inner.snapshot.revision = inner.snapshot.revision.wrapping_add(1);
+                }
+                drop(inner);
+                self.emit_current();
+                return Ok(());
+            }
+            self.confirm(&question.task_id, &question.id, false)?;
+        }
+        let id = new_id("demo");
+        let request = match mode {
+            Mode::Guide => "Gimana cara bikin bar chart dari tabel ini?",
+            Mode::Assist => "Buatkan bar chart dari data yang dipilih.",
+            Mode::Agent => "Pindahkan PDF ke folder Arsip lalu hapus file tmp.",
+        };
+        {
+            let mut inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
+            if inner
+                .snapshot
+                .task
+                .as_ref()
+                .is_some_and(|task| task.phase.active())
+            {
+                return Err("Finish or stop the current task before starting a demo.".into());
+            }
+            self.input.signals.emergency.store(false, Ordering::SeqCst);
+            inner.snapshot.mode = mode;
+            inner.snapshot.question = None;
+            inner.demo_delete = None;
+            inner.snapshot.overlay.target = None;
+            inner.snapshot.overlay.target_label.clear();
+            inner.snapshot.overlay.mode = OverlayMode::Follow;
+            inner.snapshot.task = Some(TaskState {
+                id: id.clone(),
+                conversation_id: String::new(),
+                phase: TaskPhase::Working,
+                mode,
+                request: request.into(),
+                message: request.into(),
+                verified: false,
+                method: Some("demo".into()),
+                target_window: None,
+                artifacts: Vec::new(),
+            });
+            inner.snapshot.revision = inner.snapshot.revision.wrapping_add(1);
+        }
+        self.emit_current();
+        let authorize = || {
+            if self.input.signals.emergency.load(Ordering::SeqCst)
+                || !self.inner.lock().is_ok_and(|inner| {
+                    inner.snapshot.task.as_ref().is_some_and(|task| {
+                        task.id == id
+                            && task.phase != TaskPhase::Stopped
+                            && task.phase != TaskPhase::Paused
+                    })
+                })
+            {
+                return Err("Demo stopped".into());
+            }
+            Ok(())
+        };
+        let root = self
+            .documents
+            .artifact_root()
+            .parent()
+            .ok_or("demo folder unavailable")?
+            .join("Demo");
+        let result = (|| -> Result<()> {
+            if mode == Mode::Agent {
+                let folder = demo::FolderRun::prepare(&root)?;
+                folder.foreground(&self.desktop, &authorize)?;
+                authorize()?;
+                let mut inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
+                let Some(task) = inner
+                    .snapshot
+                    .task
+                    .as_mut()
+                    .filter(|task| task.id == id && task.phase == TaskPhase::Working)
+                else {
+                    return Err("Demo stopped".into());
+                };
+                folder.archive_pdf()?;
+                task.phase = TaskPhase::AwaitingConfirmation;
+                task.message = "Laporan.pdf sudah dipindahkan ke Arsip.".into();
+                inner.snapshot.question = Some(PendingQuestion {
+                    id: new_id("demo-approval"),
+                    task_id: id.clone(),
+                    kind: QuestionKind::Approval,
+                    title: "Laporan.pdf sudah di Arsip. Hapus cache.tmp dari folder demo?".into(),
+                    options: vec![],
+                    allow_custom: false,
+                    optional: false,
+                    split_screen: None,
+                    expires_at: Some(unix_ms() + 120_000),
+                });
+                inner.demo_delete = Some((folder, Instant::now() + Duration::from_secs(120)));
+                inner.snapshot.revision = inner.snapshot.revision.wrapping_add(1);
+                drop(inner);
+                self.emit_current();
+                return Ok(());
+            }
+            let workbook = demo::prepare_excel(&root)?;
+            let entry = demo::foreground_excel(&self.desktop, &workbook, &authorize)?;
+            let hwnd = self.desktop.native_handle(&entry.id)?;
+            if mode == Mode::Assist {
+                demo::create_chart(&workbook, || {
+                    authorize()?;
+                    if native::foreground() != hwnd {
+                        return Err("Excel lost foreground".into());
+                    }
+                    Ok(())
+                })?;
+                self.demo_update(
+                    &id,
+                    TaskPhase::Complete,
+                    "Grafik batang Penjualan per produk sudah dibuat di Excel.",
+                    None,
+                    true,
+                );
+                return Ok(());
+            }
+            let inspector = crate::uia::Inspector::default();
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let mut previous = None;
+            let mut ever_highlighted = false;
+            while Instant::now() < deadline && authorize().is_ok() {
+                let foreground = native::foreground();
+                if foreground != hwnd && native::window_pid(foreground) != native::window_pid(hwnd)
+                {
+                    if !ever_highlighted {
+                        return Err("Buka jendela Excel untuk memulai panduan.".into());
+                    }
+                    break;
+                }
+                if let Ok(snapshot) = inspector.inspect_ribbon(hwnd) {
+                    let find = |name: &str| {
+                        snapshot.elements.iter().find(|item| {
+                            !item.offscreen && item.enabled && item.automation_id == name
+                        })
+                    };
+                    let bar = snapshot.elements.iter().find(|item| {
+                        !item.offscreen && item.enabled && item.name == "Clustered Bar"
+                    });
+                    let menu = snapshot
+                        .elements
+                        .iter()
+                        .find(|item| !item.offscreen && item.name == "&Insert Column or Bar Chart");
+                    let (message, target) = if let Some(item) = bar {
+                        (
+                            "3. Pilih Clustered Bar untuk membuat grafik batang.",
+                            item.rect,
+                        )
+                    } else if let Some(item) = menu {
+                        (
+                            "3. Pilih ikon pertama pada 2-D Bar (Clustered Bar).",
+                            item.rect,
+                        )
+                    } else if let Some(item) = find("ChartTypeColumnInsertGallery") {
+                        (
+                            "2. Klik Insert Column or Bar Chart. Pilih ikon pertama pada 2-D Bar.",
+                            item.rect,
+                        )
+                    } else if let Some(item) = find("TabInsert") {
+                        ("1. Buka tab Insert pada Ribbon Excel.", item.rect)
+                    } else {
+                        (
+                            "Tampilkan Ribbon Excel, lalu buka Insert → Charts → Clustered Bar.",
+                            None,
+                        )
+                    };
+                    ever_highlighted |= target.is_some();
+                    if previous != Some((message, target)) && authorize().is_ok() {
+                        self.demo_update(
+                            &id,
+                            TaskPhase::Complete,
+                            message,
+                            target,
+                            target.is_some(),
+                        );
+                        previous = Some((message, target));
+                    }
+                }
+                if previous.is_none() && !ever_highlighted {
+                    self.demo_update(
+                        &id,
+                        TaskPhase::Complete,
+                        "Pilih Insert → Insert Column or Bar Chart → Clustered Bar di Excel.",
+                        None,
+                        false,
+                    );
+                    previous = Some(("", None));
+                }
+                thread::sleep(Duration::from_millis(400));
+            }
+            if let Ok(mut inner) = self.inner.lock()
+                && inner
+                    .snapshot
+                    .task
+                    .as_ref()
+                    .is_some_and(|task| task.id == id)
+            {
+                inner.snapshot.overlay.mode = OverlayMode::Follow;
+                inner.snapshot.overlay.target = None;
+                inner.snapshot.overlay.target_label.clear();
+            }
+            Ok(())
+        })();
+        if let Err(error) = &result {
+            self.demo_update(&id, TaskPhase::Blocked, error, None, false);
+        }
+        result
+    }
+
+    fn expire_demo_approval(&self) {
+        let expired = self.inner.lock().ok().and_then(|inner| {
+            inner
+                .demo_delete
+                .as_ref()
+                .zip(inner.snapshot.question.as_ref())
+                .filter(|((_, expires), _)| Instant::now() >= *expires)
+                .map(|(_, question)| (question.task_id.clone(), question.id.clone()))
+        });
+        if let Some((task_id, question_id)) = expired {
+            let _ = self.confirm(&task_id, &question_id, false);
+        }
+    }
+
+    fn demo_update(
+        &self,
+        id: &str,
+        phase: TaskPhase,
+        message: &str,
+        target: Option<Rect>,
+        verified: bool,
+    ) {
+        if let Ok(mut inner) = self.inner.lock()
+            && let Some(task) = inner.snapshot.task.as_mut().filter(|task| {
+                task.id == id && task.phase != TaskPhase::Stopped && task.phase != TaskPhase::Paused
+            })
+        {
+            task.phase = phase;
+            task.message = message.into();
+            task.verified = verified;
+            inner.snapshot.overlay.mode = if target.is_some() {
+                OverlayMode::Task
+            } else {
+                OverlayMode::Follow
+            };
+            inner.snapshot.overlay.target = target;
+            inner.snapshot.overlay.target_label = if target.is_some() {
+                message.into()
+            } else {
+                String::new()
+            };
+            inner.snapshot.overlay.point = target.map(|rect| rect.center());
+            inner.snapshot.revision = inner.snapshot.revision.wrapping_add(1);
+        }
+        self.emit_current();
+    }
+
     pub fn start_overlay_follow(self: &Arc<Self>) {
         let runtime = Arc::downgrade(self);
         std::thread::Builder::new()
@@ -739,18 +1059,12 @@ impl RuntimeManager {
                 let frame = Duration::from_nanos(16_666_667);
                 let mut next_display_check = Instant::now();
                 let mut next_head_update = Instant::now();
-                let mut emergency_epoch = 0;
                 loop {
                     let tick = Instant::now();
                     let Some(runtime) = runtime.upgrade() else {
                         break;
                     };
-                    let latest_emergency =
-                        runtime.input.signals.emergency_epoch.load(Ordering::SeqCst);
-                    if latest_emergency != emergency_epoch {
-                        emergency_epoch = latest_emergency;
-                        let _ = runtime.emergency_stop();
-                    } else if runtime.input.signals.emergency.load(Ordering::SeqCst) {
+                    if runtime.input.signals.emergency.load(Ordering::SeqCst) {
                         let task = runtime.inner.lock().ok().and_then(|inner| {
                             inner
                                 .snapshot
@@ -767,8 +1081,9 @@ impl RuntimeManager {
                     let refresh_display = tick >= next_display_check;
                     if refresh_display {
                         next_display_check = tick + Duration::from_secs(1);
+                        runtime.expire_demo_approval();
                     }
-                    runtime.follow_overlay_tick(refresh_display);
+                    runtime.overlay_tick(refresh_display);
                     if tick >= next_head_update {
                         next_head_update = tick + Duration::from_millis(100);
                         runtime.publish_head_state();
@@ -787,8 +1102,11 @@ impl RuntimeManager {
         };
         snapshot.layout.active = self.desktop.layout_active();
         self.refresh_device_state(&mut snapshot);
-        if snapshot.overlay.mode != OverlayMode::Follow || snapshot.overlay.viewport.is_none() {
-            self.apply_overlay_geometry(&mut snapshot.overlay);
+        if let Ok(presented) = self.presented_overlay.lock()
+            && let Some(overlay) = presented.as_ref()
+            && overlay.mode == snapshot.overlay.mode
+        {
+            snapshot.overlay = overlay.clone();
         }
         snapshot
     }
@@ -842,22 +1160,35 @@ impl RuntimeManager {
             RuntimeAction::Mode { mode } => self.set_mode(mode)?,
             RuntimeAction::Head { enabled } => self.set_head(enabled)?,
             RuntimeAction::Listen { enabled, immediate } => self.set_voice(enabled, immediate)?,
+            RuntimeAction::ListenSubmit => {
+                let inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
+                if inner.snapshot.voice.enabled
+                    && inner.snapshot.voice.phase == VoicePhase::Listening
+                {
+                    self.emit_audio_control(json!({ "type": "push-to-talk", "active": false }))?;
+                }
+            }
             RuntimeAction::AudioReady => {
-                let initial = self
-                    .inner
-                    .lock()
-                    .map_err(|_| "runtime state poisoned")?
-                    .snapshot
-                    .voice
-                    .session_id
-                    == 0;
-                if initial && self.gui.get_settings()?.voice_activation {
-                    self.configure_voice(true, false, false)?;
+                if gateway_client::has_saved_login() {
+                    self.start_saved_wake(false);
                 }
             }
             RuntimeAction::Dwell { enabled } => self.set_dwell(enabled)?,
             RuntimeAction::Calibrate => self.calibrate()?,
             RuntimeAction::FileSelect => self.select_file(false)?,
+            RuntimeAction::FileRemove => {
+                let mut inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
+                if inner
+                    .snapshot
+                    .task
+                    .as_ref()
+                    .is_some_and(|task| task.phase.active())
+                {
+                    return Err("finish or stop the task before removing its file".into());
+                }
+                inner.selected_file = None;
+                inner.snapshot.attachments.clear();
+            }
             RuntimeAction::DocumentSelect => self.select_file(true)?,
             RuntimeAction::LayoutRestore => {
                 let restored = self.desktop.restore_layout()?;
@@ -939,16 +1270,6 @@ impl RuntimeManager {
         let _ = self.engine.stop("Tauri host exit");
     }
 
-    pub fn emergency_stop(&self) -> Result<()> {
-        let native = self.gui.emergency_stop();
-        let voice = self.set_voice(false, false);
-        let head = self.set_head(false);
-        let task = self.control_task(None, "stop");
-        self.bump_revision();
-        self.emit_current();
-        native.and(voice).and(head).and(task)
-    }
-
     fn start_request(
         self: &Arc<Self>,
         text: &str,
@@ -958,6 +1279,9 @@ impl RuntimeManager {
         let request = normalize_user_text(text, 16_000, "request")?;
         if source.is_some_and(|source| !matches!(source, "text" | "voice")) {
             return Err("request source must be text or voice".into());
+        }
+        if self.handle_app_command(&request, None, source == Some("voice"))? {
+            return Ok(());
         }
         let (conversation_id, task_id, mode, target) = {
             let mut inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
@@ -1009,6 +1333,7 @@ impl RuntimeManager {
             inner.snapshot.active_conversation_id = Some(conversation_id.clone());
             inner.snapshot.question = None;
             inner.snapshot.message = "Checking current task context".into();
+            inner.snapshot.attachments.clear();
             inner.snapshot.task = Some(TaskState {
                 id: task_id.clone(),
                 conversation_id: conversation_id.clone(),
@@ -1024,7 +1349,11 @@ impl RuntimeManager {
             (conversation_id, task_id, mode, target)
         };
 
-        if self.history.get(&conversation_id)?.is_some() {
+        let history = self
+            .history
+            .recent_dialogue(&conversation_id)
+            .unwrap_or_default();
+        if !history.is_empty() || self.history.get(&conversation_id)?.is_some() {
             self.history.append_message(
                 &conversation_id,
                 Some(&task_id),
@@ -1051,13 +1380,9 @@ impl RuntimeManager {
             task_id: task_id.clone(),
             conversation_id,
             text: request,
+            history,
             mode,
-            model: match self.gui.get_settings()?.model.as_str() {
-                "ag/gemini-3.8-flash-medium" => "ag/gemini-3.8-flash-medium",
-                "ag/gemini-3.8-flash-high" => "ag/gemini-3.8-flash-high",
-                _ => "deepseek-v4.1-flash",
-            }
-            .into(),
+            model: crate::gui::DEFAULT_GATEWAY_MODEL.into(),
             hwnd: None,
             native_session_id: None,
             method: None,
@@ -1077,6 +1402,14 @@ impl RuntimeManager {
                 .question
                 .as_ref()
                 .ok_or("no pending question")?;
+            if answer == "dismiss"
+                && question.id == question_id
+                && question.task_id == task_id
+                && inner.demo_delete.is_some()
+            {
+                drop(inner);
+                return self.confirm(task_id, question_id, false);
+            }
             if question.task_id != task_id || question.id != question_id || !question.optional {
                 return Err("question cannot be skipped or dismissed".into());
             }
@@ -1123,6 +1456,44 @@ impl RuntimeManager {
     }
 
     fn confirm(&self, task_id: &str, question_id: &str, approved: bool) -> Result<()> {
+        if let Ok(mut inner) = self.inner.lock()
+            && inner
+                .snapshot
+                .task
+                .as_ref()
+                .is_some_and(|task| task.id == task_id && task.method.as_deref() == Some("demo"))
+        {
+            if !inner.snapshot.question.as_ref().is_some_and(|question| {
+                question.id == question_id
+                    && question.task_id == task_id
+                    && question.kind == QuestionKind::Approval
+            }) {
+                return Err("Demo approval has expired".into());
+            }
+            let (folder, expires) = inner
+                .demo_delete
+                .take()
+                .ok_or("Demo approval has expired")?;
+            inner.snapshot.question = None;
+            let outcome = if !approved {
+                Ok("Laporan.pdf ada di Arsip. cache.tmp tetap disimpan.")
+            } else if Instant::now() >= expires
+                || self.input.signals.emergency.load(Ordering::SeqCst)
+            {
+                Err("Persetujuan kedaluwarsa. cache.tmp tetap disimpan.".to_string())
+            } else {
+                folder
+                    .delete_approved()
+                    .map(|()| "Laporan.pdf ada di Arsip dan cache.tmp sudah dihapus.")
+            };
+            let (phase, message, verified) = match outcome {
+                Ok(message) => (TaskPhase::Complete, message.to_string(), true),
+                Err(error) => (TaskPhase::Blocked, error, false),
+            };
+            drop(inner);
+            self.demo_update(task_id, phase, &message, None, verified);
+            return Ok(());
+        }
         let agent = self.current_agent()?;
         {
             let mut inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
@@ -1245,6 +1616,22 @@ impl RuntimeManager {
     }
 
     fn control_task(&self, task_id: Option<&str>, command: &str) -> Result<()> {
+        if let Ok(mut inner) = self.inner.lock()
+            && let Some(task) = inner.snapshot.task.as_mut().filter(|task| {
+                task_id.is_none_or(|id| task.id == id) && task.method.as_deref() == Some("demo")
+            })
+        {
+            if command != "resume" {
+                task.phase = TaskPhase::Stopped;
+                task.message = "Demo dihentikan.".into();
+                inner.demo_delete = None;
+                inner.snapshot.question = None;
+                inner.snapshot.overlay.mode = OverlayMode::Follow;
+                inner.snapshot.overlay.target = None;
+                inner.snapshot.overlay.target_label.clear();
+            }
+            return Ok(());
+        }
         let current_id = {
             let mut inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
             let Some(current_id) = inner.snapshot.task.as_ref().map(|task| task.id.clone()) else {
@@ -1273,7 +1660,7 @@ impl RuntimeManager {
             if let Some(task) = inner.snapshot.task.as_mut() {
                 task.phase = match command {
                     "pause" => TaskPhase::Paused,
-                    "resume" => TaskPhase::Working,
+                    "resume" => task.phase,
                     _ => TaskPhase::Stopped,
                 };
                 task.message = task_message.into();
@@ -1286,8 +1673,17 @@ impl RuntimeManager {
                     inner.snapshot.question = None;
                     inner.pending_approval = None;
                     inner.desktop_approval = None;
-                    inner.capture = None;
-                    inner.snapshot.overlay.clear_target();
+                    if !inner.physical_needs_verification {
+                        inner.capture = None;
+                    }
+                    inner.snapshot.overlay.mode = if inner.snapshot.overlay.cursor_enabled {
+                        OverlayMode::Follow
+                    } else {
+                        OverlayMode::Hidden
+                    };
+                    inner.snapshot.overlay.target = None;
+                    inner.snapshot.overlay.target_label.clear();
+                    inner.snapshot.overlay.point = native::cursor().ok();
                 }
                 "resume" => {}
                 "stop" => {
@@ -1298,7 +1694,15 @@ impl RuntimeManager {
                     inner.active_target_id = None;
                     inner.step = None;
                     inner.selected_file = None;
-                    inner.snapshot.overlay.clear_target();
+                    inner.snapshot.attachments.clear();
+                    inner.snapshot.overlay.mode = if inner.snapshot.overlay.cursor_enabled {
+                        OverlayMode::Follow
+                    } else {
+                        OverlayMode::Hidden
+                    };
+                    inner.snapshot.overlay.target = None;
+                    inner.snapshot.overlay.target_label.clear();
+                    inner.snapshot.overlay.point = native::cursor().ok();
                 }
                 _ => unreachable!(),
             }
@@ -1383,9 +1787,10 @@ impl RuntimeManager {
             .agent
             .lock()
             .map_err(|_| "desktop host lock poisoned")?;
-        if let Some(agent) = slot.as_ref() {
+        if let Some(agent) = slot.as_ref().filter(|agent| agent.is_running()) {
             return Ok(agent.clone());
         }
+        slot.take();
         let runtime = Arc::downgrade(self);
         let agent = AgentProcess::spawn(move |output| {
             if let Some(runtime) = runtime.upgrade() {
@@ -1413,7 +1818,11 @@ impl RuntimeManager {
                 task_id,
                 command,
             } => {
-                if !valid_id(&id) || !valid_id(&task_id) || !self.task_is_current(&task_id, None) {
+                if !valid_id(&id)
+                    || !valid_id(&task_id)
+                    || (command != json!({"command":"stop"})
+                        && !self.task_is_current(&task_id, None))
+                {
                     return;
                 }
                 let runtime = Arc::downgrade(self);
@@ -1524,10 +1933,12 @@ impl RuntimeManager {
             }
             if let Some(step) = step {
                 inner.step = Some(step);
+                inner.snapshot.overlay.mode = OverlayMode::Task;
                 if let Ok(status) = self.assist.status()
                     && let Some(cursor) = status.cursor
                 {
-                    inner.snapshot.overlay.point_at(&cursor);
+                    inner.snapshot.overlay.point = Some(cursor.point);
+                    inner.snapshot.overlay.target_label = cursor.element_id;
                 }
             }
             inner.snapshot.overlay.mode = if inner
@@ -1536,15 +1947,13 @@ impl RuntimeManager {
                 .as_ref()
                 .is_some_and(|task| task.phase == TaskPhase::Paused)
             {
-                if inner.snapshot.overlay.cursor_enabled || inner.snapshot.overlay.highlight_enabled
-                {
+                if inner.snapshot.overlay.cursor_enabled {
                     OverlayMode::Follow
                 } else {
                     OverlayMode::Hidden
                 }
-            } else if inner.snapshot.overlay.mode == OverlayMode::Task
-                && (inner.snapshot.overlay.target.is_some()
-                    || !inner.snapshot.overlay.target_label.is_empty())
+            } else if inner.snapshot.overlay.target.is_some()
+                || !inner.snapshot.overlay.target_label.is_empty()
             {
                 OverlayMode::Task
             } else {
@@ -1611,7 +2020,15 @@ impl RuntimeManager {
             inner.active_target_id = None;
             inner.step = None;
             inner.selected_file = None;
-            inner.snapshot.overlay.clear_target();
+            inner.snapshot.attachments.clear();
+            inner.snapshot.overlay.mode = if inner.snapshot.overlay.cursor_enabled {
+                OverlayMode::Follow
+            } else {
+                OverlayMode::Hidden
+            };
+            inner.snapshot.overlay.point = native::cursor().ok();
+            inner.snapshot.overlay.target = None;
+            inner.snapshot.overlay.target_label.clear();
             inner.snapshot.revision = inner.snapshot.revision.wrapping_add(1);
             changed = true;
         }
@@ -1653,6 +2070,9 @@ impl RuntimeManager {
     }
 
     fn finish_local_error(self: &Arc<Self>, task_id: &str, message: String) {
+        if self.task_is_current(task_id, None) {
+            let _ = self.assist.stop("desktop task ended with an error");
+        }
         let user_message = if message.contains("gateway credential") {
             "Kaji can’t connect to its AI services. Check AI & Models in Settings."
         } else {
@@ -1662,18 +2082,23 @@ impl RuntimeManager {
     }
 
     fn execute_native_request(self: &Arc<Self>, id: String, task_id: String, raw: Value) {
-        if raw == json!({"command":"stop"})
-            && self.inner.lock().is_ok_and(|inner| {
-                inner
-                    .snapshot
-                    .task
-                    .as_ref()
-                    .is_some_and(|task| task.id == task_id)
-            })
-        {
+        if raw == json!({"command":"stop"}) {
             let result = self
-                .assist
-                .stop("managed task ended")
+                .inner
+                .lock()
+                .map_err(|_| "runtime state poisoned".to_owned())
+                .and_then(|inner| {
+                    if inner
+                        .snapshot
+                        .task
+                        .as_ref()
+                        .is_some_and(|task| task.id == task_id)
+                    {
+                        self.assist.revoke("managed task ended")?;
+                    }
+                    Ok(())
+                })
+                .and_then(|()| self.assist.status())
                 .and_then(|status| serde_json::to_value(status).map_err(|error| error.to_string()));
             let response = match result {
                 Ok(result) => DesktopHostInput::NativeResponse {
@@ -1704,14 +2129,6 @@ impl RuntimeManager {
         if !self.task_is_current(&task_id, Some(generation)) {
             return;
         }
-        if let Ok(mut inner) = self.inner.lock() {
-            if response.is_err() {
-                inner.snapshot.overlay.clear_target();
-            }
-            inner.snapshot.revision = inner.snapshot.revision.wrapping_add(1);
-        }
-        // Publish the target before the agent can dispatch its next command.
-        self.emit_current();
         let input = match response {
             Ok(result) => DesktopHostInput::NativeResponse {
                 id,
@@ -1846,7 +2263,6 @@ impl RuntimeManager {
                 self.check_session(session)?;
                 if let Ok(mut inner) = self.inner.lock() {
                     inner.uia_attempted = true;
-                    inner.snapshot.overlay.clear_target();
                 }
                 serde_json::to_value(self.assist.inspect(session)?).map_err(|e| e.to_string())
             }
@@ -1857,7 +2273,9 @@ impl RuntimeManager {
                 self.check_session(session)?;
                 let cursor = self.assist.point(session, &element_id)?;
                 if let Ok(mut inner) = self.inner.lock() {
-                    inner.snapshot.overlay.point_at(&cursor);
+                    inner.snapshot.overlay.mode = OverlayMode::Task;
+                    inner.snapshot.overlay.point = Some(cursor.point);
+                    inner.snapshot.overlay.target_label = cursor.element_id.clone();
                 }
                 serde_json::to_value(cursor).map_err(|e| e.to_string())
             }
@@ -1938,28 +2356,34 @@ impl RuntimeManager {
                 serde_json::to_value(self.assist.pause()?).map_err(|e| e.to_string())
             }
             NativeCommand::Resume { session } => {
-                if session == 0
-                    && self
-                        .inner
-                        .lock()
-                        .map_err(|_| "runtime state poisoned")?
-                        .native_session_id
-                        .is_none()
+                let has_session = self
+                    .inner
+                    .lock()
+                    .map_err(|_| "runtime state poisoned")?
+                    .native_session_id
+                    .is_some();
+                let status = if has_session {
+                    self.check_session(session)?;
+                    Some(self.assist.resume(session)?)
+                } else if session == 0 {
+                    None
+                } else {
+                    return Err("native session is stale or belongs to another task".into());
+                };
                 {
-                    if let Some(task) = self
-                        .inner
-                        .lock()
-                        .map_err(|_| "runtime state poisoned")?
+                    let mut inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
+                    let task = inner
                         .snapshot
                         .task
                         .as_mut()
-                    {
-                        task.phase = TaskPhase::Working;
-                    }
-                    return self.execute_native_command(task_id, generation, NativeCommand::Status);
+                        .filter(|task| task.id == task_id && task.phase == TaskPhase::Paused)
+                        .ok_or("task is no longer paused")?;
+                    task.phase = TaskPhase::Working;
                 }
-                self.check_session(session)?;
-                serde_json::to_value(self.assist.resume(session)?).map_err(|e| e.to_string())
+                match status {
+                    Some(status) => serde_json::to_value(status).map_err(|e| e.to_string()),
+                    None => self.execute_native_command(task_id, generation, NativeCommand::Status),
+                }
             }
             NativeCommand::Stop => serde_json::to_value(self.assist.stop("task requested stop")?)
                 .map_err(|e| e.to_string()),
@@ -1984,9 +2408,9 @@ impl RuntimeManager {
             }
             NativeCommand::BindWindow { window_id } => {
                 self.require_app_integration()?;
-                let _ = self.assist.stop("task target changed");
                 let entry = self.desktop.bind_window(&window_id)?;
                 let handle = self.desktop.native_handle(&entry.id)?;
+                let _ = self.assist.stop("task target changed");
                 if let Ok(mut inner) = self.inner.lock() {
                     inner.active_target_id = Some(entry.id.clone());
                     inner.native_session_id = None;
@@ -2024,9 +2448,6 @@ impl RuntimeManager {
                 Ok(json!({"executed":true,"verified":true,"window":window}))
             }
             NativeCommand::CaptureWindow { window_id } => {
-                if !self.gui.get_settings()?.permission_screen {
-                    return Err("screen capture permission is disabled".into());
-                }
                 self.require_app_integration()?;
                 if !self.vision_available()? {
                     return Err("vision capability is unavailable".into());
@@ -2043,9 +2464,7 @@ impl RuntimeManager {
                     }
                 }
                 let png = self.desktop.capture_target(&window_id)?;
-                if png.len() > 384 * 1024 {
-                    return Err("window capture exceeds the vision image limit".into());
-                }
+                let preview = crate::desktop::vision_preview(&png, 384 * 1024)?;
                 let id = new_id("capture");
                 let foreground = native::foreground();
                 let foreground_window = if self.desktop.is_taskbar(&window_id)? {
@@ -2068,13 +2487,13 @@ impl RuntimeManager {
                     id: id.clone(),
                     window_id: window_id.clone(),
                     bounds: entry.bounds,
-                    png: png.clone(),
+                    png,
                     created: Instant::now(),
                     activity: self.input.signals.target_activity.load(Ordering::SeqCst),
                     foreground,
                 });
                 Ok(
-                    json!({"captureId":id,"windowId":window_id,"bounds":entry.bounds,"pngBase64":base64_encode(&png),"changedAfterAction":changed,"foregroundWindow":foreground_window}),
+                    json!({"captureId":id,"windowId":window_id,"bounds":entry.bounds,"pngBase64":base64_encode(&preview),"changedAfterAction":changed,"foregroundWindow":foreground_window}),
                 )
             }
             NativeCommand::ProposePhysical { capture_id, action } => {
@@ -2239,8 +2658,6 @@ impl RuntimeManager {
         });
         if let PhysicalAction::Click { x, y } | PhysicalAction::Scroll { x, y, .. } = action {
             inner.snapshot.overlay.point = Some(crate::control::Point { x, y });
-            inner.snapshot.overlay.target = None;
-            inner.snapshot.overlay.dwell_progress = 0.;
             inner.snapshot.overlay.target_label = window.title.clone();
             inner.snapshot.overlay.mode = OverlayMode::Task;
         }
@@ -2306,8 +2723,17 @@ impl RuntimeManager {
                 },
                 PhysicalAction::TypeText{text} => native::type_text(text,check)?,
                 PhysicalAction::Key{key} => native::press_key(key)?,
-                PhysicalAction::Scroll{x,y,delta} => {native::move_to(crate::control::Point{x:*x,y:*y},&native::monitors()?)?;check()?;native::scroll(*delta)?;},
+                PhysicalAction::Scroll{x,y,delta} => {
+                    let point = crate::control::Point {x:*x,y:*y};
+                    native::move_to(point,&native::monitors()?)?;
+                    check()?;
+                    if native::window_at(point) != self.desktop.native_handle(&pending.window_id)? {
+                        return Err("scroll target is covered by another window; inspect again".into());
+                    }
+                    native::scroll(*delta)?;
+                },
             }
+            let _ = self.assist.stop("approved physical handoff ended the semantic session");
             if let Ok(mut inner)=self.inner.lock() { inner.physical_needs_verification = !matches!(pending.action,PhysicalAction::Activate); inner.native_session_id=None; }
             Ok(json!({"executed":true,"verified":matches!(pending.action,PhysicalAction::Activate),"requiresFreshObservation":!matches!(pending.action,PhysicalAction::Activate)}))
         })
@@ -2328,6 +2754,7 @@ impl RuntimeManager {
 
     fn task_context(&self) -> Result<Value> {
         let settings = self.gui.get_settings()?;
+        let vision = self.vision_available()?;
         let response_language = settings.response_language.clone();
         let mode = self
             .inner
@@ -2350,25 +2777,13 @@ impl RuntimeManager {
         if self.documents.is_available() {
             let mut capabilities = vec!["docx.inspect"];
             if mode != Mode::Guide {
-                capabilities.extend(["docx.edit_copy", "docx.create"]);
+                capabilities.extend(["docx.edit_copy", "docx.create", "docx.page_size"]);
             }
             executors.push(json!({"id":"python_docx","label":"Python document processing","capabilities":capabilities,"background":true}));
         }
         let inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
         Ok(
-            json!({"executors":executors,"responseLanguage":response_language,"userWindow":inner.user_window_id,"targetWindow":inner.active_target_id,"selectedFile":inner.selected_file.as_ref().map(|path|json!({"name":path.file_name().map(|name|name.to_string_lossy()),"extension":path.extension().map(|name|name.to_string_lossy())})),"vision":inner.snapshot.services.as_ref().is_some_and(|services|services.vision.available),
-                "mode":mode,
-                "voice":{
-                    "wakePhrase":"Hey Kaji", "wakeEnabled":settings.voice_activation,
-                    "listening":inner.snapshot.voice.enabled && matches!(inner.snapshot.voice.phase, VoicePhase::Wake | VoicePhase::Listening),
-                    "recognitionLanguage":settings.recognition_language,
-                    "recognitionLanguages":["English", "Bahasa Indonesia"],
-                    "transcriptionAvailable":inner.snapshot.services.as_ref().is_some_and(|services|services.stt.available),
-                    "spokenFeedbackEnabled":settings.voice_feedback,
-                    "spokenFeedbackAvailable":inner.snapshot.services.as_ref().is_some_and(|services|services.tts.service.available)
-                },
-                "headControl":{"enabled":inner.snapshot.head.enabled,"active":inner.snapshot.head.active,"dwellEnabled":inner.snapshot.head.dwell_enabled}
-            }),
+            json!({"executors":executors,"responseLanguage":response_language,"userWindow":inner.user_window_id,"targetWindow":inner.active_target_id,"selectedFile":inner.selected_file.as_ref().map(|path|json!({"name":path.file_name().map(|name|name.to_string_lossy()),"extension":path.extension().map(|name|name.to_string_lossy())})),"vision":settings.permission_apps && vision}),
         )
     }
 
@@ -2475,6 +2890,7 @@ impl RuntimeManager {
     }
 
     fn invalidate_task(&self, task_id: &str, reason: &str) {
+        let _ = self.assist.revoke(reason);
         if let Ok(mut inner) = self.inner.lock()
             && let Some(task) = inner
                 .snapshot
@@ -2490,10 +2906,18 @@ impl RuntimeManager {
             inner.native_session_id = None;
             inner.active_target_id = None;
             inner.selected_file = None;
+            inner.snapshot.attachments.clear();
             inner.step = None;
             inner.task_generation = inner.task_generation.wrapping_add(1);
             inner.snapshot.voice.session_id = inner.snapshot.voice.session_id.wrapping_add(1);
-            inner.snapshot.overlay.clear_target();
+            inner.snapshot.overlay.mode = if inner.snapshot.overlay.cursor_enabled {
+                OverlayMode::Follow
+            } else {
+                OverlayMode::Hidden
+            };
+            inner.snapshot.overlay.point = native::cursor().ok();
+            inner.snapshot.overlay.target = None;
+            inner.snapshot.overlay.target_label.clear();
         }
         if let Ok(agent) = self.current_agent() {
             let _ = agent.send(&DesktopHostInput::Stop {
@@ -2527,88 +2951,58 @@ impl RuntimeManager {
             RUNTIME_UPDATE_EVENT,
             audio_snapshot(snapshot.clone()),
         );
-        let _ = app.emit_to("overlay", OVERLAY_UPDATE_EVENT, &snapshot.overlay);
     }
 
-    fn follow_overlay_tick(&self, refresh_display: bool) {
-        // User input invalidates a Guide target without another agent command.
-        let invalidated = self.inner.lock().is_ok_and(|mut inner| {
-            if inner.snapshot.overlay.mode == OverlayMode::Task
-                && inner.snapshot.overlay.target.is_some()
-                && inner.native_session_id.is_some()
-                && self
-                    .assist
-                    .status()
-                    .is_ok_and(|status| status.cursor.is_none())
-            {
-                inner.snapshot.overlay.clear_target();
-                true
-            } else {
-                false
-            }
-        });
-        if invalidated {
-            self.emit_current();
-        }
+    fn overlay_tick(&self, refresh_display: bool) {
         let Ok(inner) = self.inner.lock() else {
             return;
         };
-        if inner.snapshot.overlay.mode != OverlayMode::Follow
-            || (!inner.snapshot.overlay.cursor_enabled && !inner.snapshot.overlay.highlight_enabled)
-        {
-            return;
-        }
         let mut overlay = inner.snapshot.overlay.clone();
         let head_enabled = inner.snapshot.head.enabled;
         drop(inner);
-        let point = if head_enabled {
-            match native::cursor() {
-                Ok(point) => Some(point),
-                Err(_) => return,
+        overlay.dwell_progress = 0.;
+        overlay.dwell_rect = None;
+        if overlay.mode == OverlayMode::Follow {
+            let head = head_enabled.then(|| self.engine.status().ok()).flatten();
+            overlay.point = head.as_ref().and_then(|status| status.cursor);
+            if let Some(head) = head {
+                overlay.dwell_progress = head.dwell_progress;
+                overlay.dwell_rect = head.dwell_rect;
             }
-        } else {
-            None
-        };
-        let previous = overlay.clone();
-        overlay.point = point;
-        let status = head_enabled.then(|| self.engine.status().ok()).flatten();
-        overlay.target = status.as_ref().and_then(|status| status.dwell_target);
-        overlay.dwell_progress = status.as_ref().map_or(0., |status| status.dwell_progress);
-        overlay.target_label = if overlay.target.is_some() {
-            "Hold still to click".into()
-        } else {
-            String::new()
-        };
-        if previous == overlay && !refresh_display {
-            return;
         }
-        if !head_enabled
-            || refresh_display
-            || overlay.viewport.is_none_or(|viewport| {
-                let Some(point) = point else {
-                    return false;
-                };
-                point.x < f64::from(viewport.left)
-                    || point.y < f64::from(viewport.top)
-                    || point.x >= f64::from(viewport.left) + viewport.width
-                    || point.y >= f64::from(viewport.top) + viewport.height
+        let previous = self
+            .presented_overlay
+            .lock()
+            .ok()
+            .and_then(|state| state.clone());
+        if let Some(previous) = previous.as_ref()
+            && previous.mode == overlay.mode
+        {
+            overlay.viewport = previous.viewport;
+            overlay.monitor_scale_factor = previous.monitor_scale_factor;
+        }
+        if refresh_display
+            || previous.as_ref().is_none_or(|previous| {
+                previous.mode != overlay.mode
+                    || (previous.point.is_some() != overlay.point.is_some())
+            })
+            || overlay.point.is_some_and(|point| {
+                overlay.viewport.is_none_or(|viewport| {
+                    point.x < f64::from(viewport.left)
+                        || point.y < f64::from(viewport.top)
+                        || point.x >= f64::from(viewport.left) + viewport.width
+                        || point.y >= f64::from(viewport.top) + viewport.height
+                })
             })
         {
             self.apply_overlay_geometry(&mut overlay);
         }
-        if previous == overlay {
+        if previous.as_ref() == Some(&overlay) {
             return;
         }
-        let Ok(mut inner) = self.inner.lock() else {
-            return;
-        };
-        if inner.snapshot.overlay.mode != OverlayMode::Follow
-            || (!inner.snapshot.overlay.cursor_enabled && !inner.snapshot.overlay.highlight_enabled)
-        {
-            return;
+        if let Ok(mut published) = self.presented_overlay.lock() {
+            *published = Some(overlay.clone());
         }
-        inner.snapshot.overlay = overlay.clone();
-        drop(inner);
         if let Some(app) = self.app.lock().ok().and_then(|app| app.clone()) {
             let _ = app.emit_to("overlay", OVERLAY_UPDATE_EVENT, &overlay);
         }
@@ -2757,6 +3151,19 @@ impl RuntimeManager {
             .to_owned();
         let clarification = {
             let mut inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
+            inner.snapshot.attachments = vec![ArtifactReference {
+                id: new_id("attachment"),
+                name: name.clone(),
+                path: path.to_string_lossy().into_owned(),
+                kind: if path
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("docx"))
+                {
+                    history::ArtifactKind::Docx
+                } else {
+                    history::ArtifactKind::File
+                },
+            }];
             inner.selected_file = Some(path);
             inner
                 .snapshot
@@ -2898,6 +3305,22 @@ impl RuntimeManager {
         Ok(())
     }
 
+    pub fn start_saved_wake(&self, notify_audio: bool) {
+        if self
+            .gui
+            .get_settings()
+            .is_ok_and(|settings| settings.voice_activation)
+            && self
+                .inner
+                .lock()
+                .is_ok_and(|inner| inner.snapshot.voice.session_id == 0)
+            && self.configure_voice(true, false, notify_audio).is_ok()
+        {
+            self.bump_revision();
+            self.emit_current();
+        }
+    }
+
     fn set_voice(&self, enabled: bool, immediate: bool) -> Result<()> {
         self.configure_voice(enabled, immediate, true)
     }
@@ -2910,13 +3333,14 @@ impl RuntimeManager {
                 && inner.snapshot.voice.enabled
                 && inner.snapshot.voice.phase == VoicePhase::Wake;
             let wait_for_wake = settings.voice_activation && !immediate;
+            let capture_mode = if wait_for_wake { "wake" } else { "utterance" };
             if notify_audio {
                 self.emit_audio_control(if wake_armed {
                     json!({ "type": "push-to-talk", "active": true })
                 } else {
                     json!({
                         "type": "start",
-                        "mode": if wait_for_wake { "wake" } else { "utterance" },
+                        "mode": capture_mode,
                         "wakeEnabled": settings.voice_activation,
                         "inputDeviceId": settings.microphone,
                         "noiseSuppression": settings.noise_suppression,
@@ -2929,6 +3353,7 @@ impl RuntimeManager {
             let voice = &mut inner.snapshot.voice;
             voice.session_id = voice.session_id.wrapping_add(1);
             voice.enabled = true;
+            voice.capture_mode = Some(capture_mode.into());
             voice.phase = if wake_armed {
                 VoicePhase::Listening
             } else {
@@ -2937,7 +3362,6 @@ impl RuntimeManager {
             voice.audio_level = 0.;
             voice.transcript.clear();
             voice.reason.clear();
-            voice.pending_speech = None;
         } else {
             self.emit_audio_control(json!({ "type": "stop" }))?;
             self.gui.toggle_voice(false)?;
@@ -2947,7 +3371,6 @@ impl RuntimeManager {
                 inner.snapshot.voice.phase = VoicePhase::Off;
                 inner.snapshot.voice.audio_level = 0.0;
                 inner.snapshot.voice.reason = "Voice is off".into();
-                inner.snapshot.voice.pending_speech = None;
             }
         }
         Ok(())
@@ -3213,7 +3636,6 @@ impl RuntimeManager {
         }
         inner.snapshot.voice.phase = phase;
         if matches!(phase, VoicePhase::Off | VoicePhase::Error) {
-            inner.snapshot.voice.pending_speech = None;
             if inner.snapshot.voice.enabled {
                 inner.snapshot.voice.session_id = inner.snapshot.voice.session_id.wrapping_add(1);
             }
@@ -3350,7 +3772,15 @@ impl RuntimeManager {
             return;
         }
         let text = normalize_user_text(&transcript.text, 8_000, "transcript");
-        let Ok(text) = text else { return };
+        let Ok(text) = text else {
+            if let Ok(mut inner) = self.inner.lock() {
+                inner.snapshot.voice.phase = VoicePhase::Wake;
+                inner.snapshot.voice.reason = "No speech was recognized. Try again.".into();
+            }
+            self.bump_revision();
+            self.emit_current();
+            return;
+        };
         if let Ok(mut inner) = self.inner.lock() {
             inner.snapshot.voice.transcript = text.clone();
             inner.snapshot.voice.phase = if inner.snapshot.voice.enabled {
@@ -3360,40 +3790,52 @@ impl RuntimeManager {
             };
             inner.snapshot.voice.reason.clear();
         }
-        let result = match (task_id, question_id) {
-            (Some(task_id), Some(question_id)) => {
-                let question = self
-                    .inner
-                    .lock()
-                    .ok()
-                    .and_then(|inner| inner.snapshot.question.clone());
-                match question {
-                    Some(question) if question.kind == QuestionKind::Approval => {
-                        match approval_word(&text) {
-                            Some(true) => self.confirm(&task_id, &question_id, true),
-                            Some(false) => self.confirm(&task_id, &question_id, false),
-                            None => Err("say approve or reject to answer this approval".into()),
-                        }
-                    }
-                    Some(question) if question.kind == QuestionKind::Method => {
-                        let method = question.options.iter().find(|option| {
-                            option.value.eq_ignore_ascii_case(&text)
-                                || option.id.eq_ignore_ascii_case(&text)
-                                || option.label.eq_ignore_ascii_case(&text)
-                        });
-                        match method {
-                            Some(option) => {
-                                self.choose_method(&task_id, &question_id, &option.value, false)
+        let result = match self.handle_app_command(&text, transcript.language.as_deref(), true) {
+            Ok(true) => Ok(()),
+            Err(error) => Err(error),
+            Ok(false) => match (task_id, question_id) {
+                (Some(task_id), Some(question_id)) => {
+                    let question = self
+                        .inner
+                        .lock()
+                        .ok()
+                        .and_then(|inner| inner.snapshot.question.clone());
+                    match question {
+                        Some(question) if question.kind == QuestionKind::Approval => {
+                            match approval_word(&text) {
+                                Some(true)
+                                    if self
+                                        .inner
+                                        .lock()
+                                        .is_ok_and(|inner| inner.demo_delete.is_some()) =>
+                                {
+                                    Err("Choose Approve and Confirm on the demo prompt.".into())
+                                }
+                                Some(true) => self.confirm(&task_id, &question_id, true),
+                                Some(false) => self.confirm(&task_id, &question_id, false),
+                                None => Err("say approve or reject to answer this approval".into()),
                             }
-                            None => Err("say one of the offered task methods".into()),
                         }
+                        Some(question) if question.kind == QuestionKind::Method => {
+                            let method = question.options.iter().find(|option| {
+                                option.value.eq_ignore_ascii_case(&text)
+                                    || option.id.eq_ignore_ascii_case(&text)
+                                    || option.label.eq_ignore_ascii_case(&text)
+                            });
+                            match method {
+                                Some(option) => {
+                                    self.choose_method(&task_id, &question_id, &option.value, false)
+                                }
+                                None => Err("say one of the offered task methods".into()),
+                            }
+                        }
+                        Some(_) => self.answer(&task_id, &question_id, &text),
+                        None => Err("voice answer arrived after its question expired".into()),
                     }
-                    Some(_) => self.answer(&task_id, &question_id, &text),
-                    None => Err("voice answer arrived after its question expired".into()),
                 }
-            }
-            (None, None) => self.start_request(&text, conversation_id, Some("voice")),
-            _ => Err("voice answer is missing its task or question id".into()),
+                (None, None) => self.start_request(&text, conversation_id, Some("voice")),
+                _ => Err("voice answer is missing its task or question id".into()),
+            },
         };
         if let Err(error) = result
             && let Ok(mut inner) = self.inner.lock()
@@ -3466,6 +3908,118 @@ impl RuntimeManager {
             .ok();
     }
 
+    fn handle_app_command(
+        self: &Arc<Self>,
+        text: &str,
+        language: Option<&str>,
+        spoken: bool,
+    ) -> Result<bool> {
+        let command = if spoken {
+            voice_commands::parse_spoken(text)
+        } else {
+            voice_commands::parse(text)
+        };
+        let Some(command) = command else {
+            return Ok(false);
+        };
+        let mut settings = self.gui.get_settings()?;
+        let reply = match command {
+            VoiceCommand::Mode(mode) => {
+                self.set_mode(mode)?;
+                match mode {
+                    Mode::Agent => "agent_mode",
+                    Mode::Assist => "assist_mode",
+                    Mode::Guide => "guide_mode",
+                }
+            }
+            VoiceCommand::Theme(theme) => {
+                settings.theme = theme.into();
+                self.gui.save_settings(settings.clone())?;
+                if let Some(app) = self.app.lock().ok().and_then(|app| app.clone()) {
+                    app.emit("settings-updated", &settings)
+                        .map_err(|e| e.to_string())?;
+                }
+                match theme {
+                    "light" => "light_mode",
+                    "dark" => "dark_mode",
+                    _ => "system_mode",
+                }
+            }
+            VoiceCommand::Dwell(enabled) => {
+                self.set_dwell(enabled)?;
+                "acknowledged"
+            }
+            VoiceCommand::Head(enabled) => {
+                self.set_head(enabled)?;
+                "acknowledged"
+            }
+            VoiceCommand::ComposerPosition(position) => {
+                settings.composer_position = position.into();
+                self.gui.save_settings(settings.clone())?;
+                if let Some(app) = self.app.lock().ok().and_then(|app| app.clone()) {
+                    app.emit("settings-updated", &settings)
+                        .map_err(|e| e.to_string())?;
+                }
+                "acknowledged"
+            }
+            VoiceCommand::Reply(reply) => reply,
+        };
+        let indonesian = match settings.response_language.as_str() {
+            "Bahasa Indonesia" => true,
+            "English (US)" => false,
+            _ => language.map_or(settings.language == "Bahasa Indonesia", |language| {
+                matches!(language, "id" | "indonesian")
+            }),
+        };
+        let clip = offline_voice::clip(reply, indonesian).ok_or("offline reply is unavailable")?;
+        let conversation_id = {
+            let mut inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
+            inner.snapshot.message = clip.text.into();
+            inner.snapshot.active_conversation_id.clone()
+        };
+        if let Some(id) = &conversation_id {
+            self.history
+                .append_message(id, None, MessageRole::User, text, &[])?;
+            self.history
+                .append_message(id, None, MessageRole::Assistant, clip.text, &[])?;
+        }
+        if settings.voice_feedback {
+            // Queue instant speech before publishing transcription completion to the audio host.
+            self.play_offline(conversation_id.as_deref(), clip, &settings);
+        }
+        Ok(true)
+    }
+
+    fn play_offline(
+        &self,
+        conversation_id: Option<&str>,
+        clip: offline_voice::Clip,
+        settings: &AppSettings,
+    ) {
+        let Ok(inner) = self.inner.lock() else { return };
+        if inner.snapshot.active_conversation_id.as_deref() != conversation_id {
+            return;
+        }
+        let session_id = inner.snapshot.voice.session_id;
+        drop(inner);
+        if let Some(app) = self.app.lock().ok().and_then(|app| app.clone()) {
+            let _ = app.emit_to(
+                "audio",
+                AUDIO_CONTROL_EVENT,
+                json!({
+                    "type": "play",
+                    "utteranceId": new_id("speech"),
+                    "voiceSessionId": session_id,
+                    "conversationId": conversation_id,
+                    "audioBase64": base64_encode(clip.audio),
+                    "mimeType": "audio/mpeg",
+                    "volume": settings.response_volume as f64 / 100.0,
+                    "outputDeviceId": settings.speaker,
+                }),
+            );
+        }
+    }
+
     fn speak(self: &Arc<Self>, conversation_id: &str, text: &str) {
         let Ok(settings) = self.gui.get_settings() else {
             return;
@@ -3477,21 +4031,17 @@ impl RuntimeManager {
         if text.is_empty() {
             return;
         }
-        let app = self.app.lock().ok().and_then(|app| app.clone());
-        let Some(app) = app else { return };
-        let Ok(mut inner) = self.inner.lock() else {
+        if let Some(clip) = offline_voice::find(&text) {
+            self.play_offline(Some(conversation_id), clip, &settings);
             return;
-        };
+        }
+        let Ok(inner) = self.inner.lock() else { return };
         if inner.snapshot.active_conversation_id.as_deref() != Some(conversation_id) {
             return;
         }
         let voice_session_id = inner.snapshot.voice.session_id;
-        let utterance_id = new_id("speech");
-        inner.snapshot.voice.pending_speech = Some(utterance_id.clone());
         let conversation_id = conversation_id.to_owned();
         drop(inner);
-        self.bump_revision();
-        self.emit_current();
         let runtime = Arc::downgrade(self);
         let voice_id = settings.speech_voice_id;
         let key = (conversation_id.to_owned(), text.clone(), voice_id.clone());
@@ -3500,30 +4050,26 @@ impl RuntimeManager {
             .lock()
             .ok()
             .and_then(|cache| cache.get(&key).cloned());
+        let app = self.app.lock().ok().and_then(|app| app.clone());
+        let Some(app) = app else { return };
         let volume = settings.response_volume as f64 / 100.0;
         let output_device = settings.speaker;
         let cache = self.speech_cache.clone();
-        let pending_id = utterance_id.clone();
-        let spawned = thread::Builder::new()
+        thread::Builder::new()
             .name("kaji-tts-request".into())
             .spawn(move || {
                 let audio = cached.or_else(|| gateway_client::speech(&text, Some(&voice_id)).ok());
+                let Some(audio) = audio else { return };
                 let Some(runtime) = runtime.upgrade() else {
-                    return;
-                };
-                let Some(audio) = audio else {
-                    runtime.finish_synthesis(&utterance_id);
                     return;
                 };
                 if !runtime.inner.lock().is_ok_and(|inner| {
                     inner.snapshot.voice.session_id == voice_session_id
-                        && inner.snapshot.voice.pending_speech.as_deref() == Some(&utterance_id)
                         && inner.snapshot.active_conversation_id.as_deref()
                             == Some(conversation_id.as_str())
                 }) || !runtime.gui.get_settings().is_ok_and(|settings| {
                     settings.voice_feedback && settings.speech_voice_id == voice_id
                 }) {
-                    runtime.finish_synthesis(&utterance_id);
                     return;
                 }
                 if audio.len() <= 2 * 1024 * 1024
@@ -3538,7 +4084,7 @@ impl RuntimeManager {
                 }
                 let payload = json!({
                     "type": "play",
-                    "utteranceId": utterance_id,
+                    "utteranceId": new_id("speech"),
                     "voiceSessionId": voice_session_id,
                     "conversationId": conversation_id,
                     "audioBase64": base64_encode(&audio),
@@ -3547,29 +4093,13 @@ impl RuntimeManager {
                     "outputDeviceId": output_device,
                 });
                 let _ = app.emit_to("audio", AUDIO_CONTROL_EVENT, payload);
-                runtime.finish_synthesis(&utterance_id);
-            });
-        if spawned.is_err() {
-            self.finish_synthesis(&pending_id);
-        }
-    }
-
-    fn finish_synthesis(&self, utterance_id: &str) {
-        let changed = self.inner.lock().is_ok_and(|mut inner| {
-            if inner.snapshot.voice.pending_speech.as_deref() != Some(utterance_id) {
-                return false;
-            }
-            inner.snapshot.voice.pending_speech = None;
-            true
-        });
-        if changed {
-            self.bump_revision();
-            self.emit_current();
-        }
+            })
+            .ok();
     }
 }
 
 pub fn audio_snapshot(mut snapshot: RuntimeSnapshot) -> RuntimeSnapshot {
+    snapshot.attachments.clear();
     snapshot.message.clear();
     snapshot.head.cursor = None;
     snapshot.head.reason.clear();
@@ -3596,6 +4126,7 @@ pub fn audio_snapshot(mut snapshot: RuntimeSnapshot) -> RuntimeSnapshot {
         target: None,
         target_label: String::new(),
         dwell_progress: 0.0,
+        dwell_rect: None,
         cursor_enabled: false,
         highlight_enabled: false,
         viewport: None,
@@ -3621,6 +4152,7 @@ fn fallback_snapshot() -> RuntimeSnapshot {
         task: None,
         question: None,
         message: "Runtime state unavailable".into(),
+        attachments: Vec::new(),
         head: HeadState {
             enabled: false,
             active: false,
@@ -3640,7 +4172,7 @@ fn fallback_snapshot() -> RuntimeSnapshot {
             reason: "Runtime state unavailable".into(),
             audio_level: 0.0,
             transcript: String::new(),
-            pending_speech: None,
+            capture_mode: None,
         },
         overlay: OverlayState {
             mode: OverlayMode::Hidden,
@@ -3648,6 +4180,7 @@ fn fallback_snapshot() -> RuntimeSnapshot {
             target: None,
             target_label: String::new(),
             dwell_progress: 0.0,
+            dwell_rect: None,
             cursor_enabled: false,
             highlight_enabled: false,
             viewport: None,
@@ -3832,38 +4365,6 @@ fn unavailable_services(reason: &str) -> ServiceCapabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn target_overlay_uses_validated_bounds_and_a_readable_name_then_clears() {
-        let mut overlay = fallback_snapshot().overlay;
-        overlay.highlight_enabled = true;
-        let bounds = Rect {
-            left: -1400,
-            top: 10,
-            right: -1280,
-            bottom: 50,
-        };
-        let mut cursor = crate::assist::IntentCursor {
-            revision: 4,
-            element_id: "opaque-uia-id".into(),
-            point: bounds.center(),
-            target: bounds,
-            target_name: "Align Center".into(),
-        };
-        overlay.point_at(&cursor);
-        assert_eq!(overlay.mode, OverlayMode::Task);
-        assert_eq!(overlay.target, Some(bounds));
-        assert_eq!(overlay.point, Some(bounds.center()));
-        assert_eq!(overlay.target_label, "Next: Align Center");
-        cursor.target_name.clear();
-        overlay.point_at(&cursor);
-        assert_eq!(overlay.target_label, "Next control");
-        overlay.clear_target();
-        assert_eq!(overlay.mode, OverlayMode::Follow);
-        assert!(overlay.target.is_none());
-        assert!(overlay.point.is_none());
-        assert!(overlay.target_label.is_empty());
-    }
 
     fn method_question() -> PendingQuestion {
         PendingQuestion {

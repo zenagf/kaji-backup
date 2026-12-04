@@ -1,5 +1,5 @@
-export const MODEL = "deepseek-v4.1-flash";
-import { GATEWAY_MODELS } from '../../app/shared/models';
+import { GATEWAY_MODEL } from '../../app/shared/models';
+export const MODEL = GATEWAY_MODEL.id;
 export { OwnerBudget } from "./budget";
 export { STT_MODEL, TTS_MODEL, TITLE_MODEL, TTS_MONTHLY_CREDIT_CAP } from "./services";
 import { handleServiceRequest, type ServiceEnv } from "./services";
@@ -7,12 +7,12 @@ import { sha256, type DeviceBinding } from './devices';
 export { DeviceRegistry } from './devices';
 const ENDPOINT = "https://api.b.ai/v1/chat/completions";
 const BODY_LIMIT = 2 * 1024 * 1024;
+// Kaji 0.1.6 may still send these saved model IDs.
+const retiredModels = new Set(['ag/gemini-3.8-flash-medium', 'ag/gemini-3.8-flash-high']);
 export interface Env extends ServiceEnv {
   BAI_API_KEY?: string;
   GROQ_API_KEY?: string;
   ELEVENLABS_API_KEY?: string;
-  NINE_ROUTER_API_KEY?: string;
-  NINE_ROUTER_BASE_URL?: string;
   GATEWAY_TOKEN_SHA256: string;
   DEVICES?: DeviceBinding;
   ENROLL_LIMIT?: Env['REQUEST_LIMIT'];
@@ -29,7 +29,8 @@ export function validate(v: unknown): Record<string, unknown> {
   if (!object(v)) throw new Error("Expected a JSON object");
   const allowed = new Set(["model", "messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "temperature", "top_p", "tools", "tool_choice", "parallel_tool_calls", "reasoning_effort"]);
   if (Object.keys(v).some(k => !allowed.has(k))) throw new Error("Unsupported request parameter");
-  if (v.model !== undefined && !GATEWAY_MODELS.some(model => model.id === v.model)) throw new Error("Model is not enabled");
+  const retiredModel = typeof v.model === 'string' && retiredModels.has(v.model);
+  if (v.model !== undefined && v.model !== MODEL && !retiredModel) throw new Error("Model is not enabled");
   if (!Array.isArray(v.messages) || !v.messages.length || v.messages.length > 128) throw new Error("Expected 1–128 messages");
   let imageCount = 0;
   for (const m of v.messages) {
@@ -75,7 +76,7 @@ export function validate(v: unknown): Record<string, unknown> {
   if (v.tool_choice !== undefined && !["auto", "none", "required"].includes(v.tool_choice)
     && !(object(v.tool_choice) && v.tool_choice.type === "function" && object(v.tool_choice.function) && name(v.tool_choice.function.name))) throw new Error("Invalid tool choice");
   const { max_completion_tokens: _unused, ...body } = v;
-  return { ...body, model: v.model ?? MODEL, max_tokens: tokens, parallel_tool_calls: false };
+  return { ...body, model: MODEL, ...(retiredModel ? { reasoning_effort: 'low' } : {}), max_tokens: tokens, parallel_tool_calls: false };
 }
 
 async function readBody(request: Request): Promise<string> {
@@ -154,18 +155,8 @@ export async function handle(request: Request, env: Env, upstream: Upstream = fe
   let body: Record<string, unknown>;
   try { body = validate(JSON.parse(await readBody(request))); }
   catch (e) { return error(String(e).includes("exceeds") ? 413 : 400, e instanceof Error ? e.message : "Invalid body"); }
-  const router = body.model !== MODEL;
-  let endpoint = ENDPOINT;
-  const providerKey = router ? env.NINE_ROUTER_API_KEY : env.BAI_API_KEY;
-  if (!providerKey) return error(503, "Selected model provider is not configured");
-  if (router) {
-    try {
-      const base = new URL(env.NINE_ROUTER_BASE_URL ?? '');
-      if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash || base.pathname.replace(/\/$/, '') !== '/v1') throw new Error();
-      endpoint = `${base.origin}/v1/chat/completions`;
-    } catch { return error(503, "Router endpoint is not configured"); }
-    body.reasoning_effort = String(body.model).endsWith('-high') ? 'high' : 'medium';
-  }
+  const providerKey = env.BAI_API_KEY;
+  if (!providerKey) return error(503, "AI provider is not configured");
   try { if (requestIdentity === 'kaji-owner' && !(await env.REQUEST_LIMIT.limit({ key: requestIdentity })).success) return error(429, "Request limit reached; try later"); }
   catch { return error(503, "Rate limiter unavailable"); }
 
@@ -193,7 +184,7 @@ export async function handle(request: Request, env: Env, upstream: Upstream = fe
     catch { /* The 65-second lease expires even if release cannot reach the object. */ }
   };
   try {
-    const response = await upstream(endpoint, {
+    const response = await upstream(ENDPOINT, {
       method: "POST", headers: { "authorization": `Bearer ${providerKey}`, "content-type": "application/json" },
       // Workers supports manual/follow only. Never forward credentials through a redirect.
       body: JSON.stringify(body), redirect: "manual", signal: controller.signal,

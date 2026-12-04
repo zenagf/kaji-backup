@@ -5,6 +5,20 @@ import type { SensorControl } from '../shared/runtime';
 type Session = { id: number; now_ms: number };
 const FRAME_BUDGET_MS = 155;
 
+export function cameraError(error: unknown): string {
+  switch ((error as DOMException | undefined)?.name) {
+    case 'NotReadableError':
+    case 'AbortError':
+      return 'Could not open the camera. For Zoom and Kaji together, enable multi-app camera mode under Windows Settings → Bluetooth & devices → Cameras → your camera → Advanced camera options, then reopen both apps.';
+    case 'NotAllowedError':
+      return 'Windows denied camera access. Allow desktop apps to access your camera and retry.';
+    case 'NotFoundError':
+      return 'No camera was found. Connect a camera and retry.';
+    default:
+      return sensorError(error, 'Camera unavailable');
+  }
+}
+
 function sensorError(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : typeof error === 'string' ? error : fallback;
 }
@@ -79,13 +93,24 @@ export class SensorHost {
         ? cameraDeviceId
         : undefined;
       this.cameraDeviceId = selectedCameraId;
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const constraints = {
         video: {
           ...(selectedCameraId ? { deviceId: { exact: selectedCameraId } } : {}),
           width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { ideal: 30, max: 30 },
         },
         audio: false,
-      });
+      } satisfies MediaStreamConstraints;
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+      } catch (error) {
+        if (generation !== this.generation || !['NotReadableError', 'AbortError', 'OverconstrainedError'].includes((error as DOMException)?.name)) throw error;
+        // A shared stream can be running in a different format selected by Windows.
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: selectedCameraId ? { deviceId: { exact: selectedCameraId } } : true,
+          audio: false,
+        });
+      }
       if (!this.active || generation !== this.generation) { stream.getTracks().forEach((track) => track.stop()); return; }
       this.stream = stream;
       this.stream.getVideoTracks()[0]?.addEventListener('ended', () => { void this.fail('Camera disconnected', generation); }, { once: true });
@@ -94,7 +119,7 @@ export class SensorHost {
       worker.onmessage = (event) => { void this.onWorkerMessage(event, generation); };
       void this.frame(generation);
     } catch (error) {
-      await this.fail(sensorError(error, 'Camera unavailable'), generation);
+      await this.fail(cameraError(error), generation);
     }
   }
 
@@ -144,6 +169,7 @@ export class SensorHost {
   private async fail(reason: string, generation: number): Promise<void> {
     if (!this.active || generation !== this.generation) return;
     await this.stop();
+    if (generation + 1 !== this.generation) return;
     await this.notifyFault(reason);
   }
 

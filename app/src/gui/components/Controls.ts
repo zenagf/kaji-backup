@@ -1,10 +1,12 @@
 import { createDropdown } from './Dropdown';
+import { t } from '../i18n';
 
 export function prepareControls(root: HTMLElement): void {
+  root.querySelectorAll('.theme-preview, .composer-preview-box').forEach(preview => preview.setAttribute('aria-hidden', 'true'));
   root.querySelectorAll<HTMLElement>('.theme-card, .composer-pos-card, .swatch-circle, .mode-card-option, .position-option').forEach((control) => {
     control.setAttribute('role', 'button');
     control.tabIndex = 0;
-    if (control.dataset.color) control.setAttribute('aria-label', `${control.dataset.color} accent`);
+    if (control.dataset.color) control.setAttribute('aria-label', t('{color} accent', { color: t(control.dataset.color) }));
     control.onkeydown = (event) => {
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); control.click(); }
     };

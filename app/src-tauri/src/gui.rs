@@ -7,6 +7,8 @@ use std::{
 
 use crate::engine::Engine;
 
+pub(crate) const DEFAULT_GATEWAY_MODEL: &str = "deepseek-v4.1-flash";
+
 fn default_speech_voice_id() -> String {
     "CwhRBWXzGAHq8TQ4Fs17".into() // ElevenLabs Roger
 }
@@ -106,7 +108,7 @@ impl Default for AppSettings {
             startup_open: "composer".into(),
 
             // Voice & Audio
-            microphone: "Microphone (Realtek Audio)".into(),
+            microphone: String::new(),
             noise_suppression: true,
             voice_activation: true,
             wake_phrase: "Hey Kaji".into(),
@@ -131,7 +133,7 @@ impl Default for AppSettings {
 
             // AI & Models
             ai_provider: "cloud".into(),
-            model: "ag/gemini-3.8-flash-medium".into(),
+            model: DEFAULT_GATEWAY_MODEL.into(),
             capabilities_screen: true,
             capabilities_vision: true,
             capabilities_actions: true,
@@ -224,10 +226,7 @@ impl AppSettings {
         {
             return Err("response_style must be concise, balanced, or detailed".into());
         }
-        if !matches!(
-            self.model.as_str(),
-            "Kaji Pro" | "Kaji Flash" | "ag/gemini-3.8-flash-medium" | "ag/gemini-3.8-flash-high"
-        ) {
+        if self.model != DEFAULT_GATEWAY_MODEL {
             return Err("selected model is not enabled".into());
         }
         if !matches!(
@@ -319,16 +318,7 @@ impl GuiManager {
         {
             loaded_settings.confirmation_policy = "auto_review".into();
         }
-        loaded_settings.model = if matches!(
-            loaded_settings.model.as_str(),
-            "ag/gemini-3.8-flash-medium" | "ag/gemini-3.8-flash-high"
-        ) {
-            loaded_settings.model.clone()
-        } else if loaded_settings.model.starts_with("Kaji Flash") {
-            "Kaji Flash".into()
-        } else {
-            "Kaji Pro".into()
-        };
+        loaded_settings.model = DEFAULT_GATEWAY_MODEL.into();
         for value in [
             &mut loaded_settings.language,
             &mut loaded_settings.recognition_language,
@@ -514,13 +504,14 @@ mod tests {
         settings.response_language = "Spanish".into();
         assert!(settings.validate().is_err());
         settings.response_language = "Adaptive".into();
-        settings.model = "Kaji Flash".into();
-        assert!(settings.validate().is_ok());
-        settings.model = "legacy".into();
-        assert!(settings.validate().is_err());
-        for model in ["ag/gemini-3.8-flash-medium", "ag/gemini-3.8-flash-high"] {
+        for model in [
+            "Kaji Flash",
+            "legacy",
+            "ag/gemini-3.8-flash-medium",
+            "ag/gemini-3.8-flash-high",
+        ] {
             settings.model = model.into();
-            assert!(settings.validate().is_ok());
+            assert!(settings.validate().is_err());
         }
     }
 }

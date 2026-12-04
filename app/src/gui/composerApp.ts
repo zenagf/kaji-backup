@@ -1,5 +1,6 @@
+import { t } from './i18n';
 import { AgentMark, type AgentState } from './components/AgentMark';
-import { dispatchRuntime, onRuntimeUpdate, onShortcutError, openMainWindow, openSettingsWindow, setComposerFrame, startWindowDrag } from './ipc';
+import { dispatchRuntime, onRuntimeUpdate, openMainWindow, openSettingsWindow, setComposerFrame, startWindowDrag } from './ipc';
 import { store } from './store';
 import type { ArtifactReference, PendingQuestion, RuntimeAction, RuntimeSnapshot } from '../../shared/runtime';
 import { taskRequestAction } from './methodChoice';
@@ -27,7 +28,6 @@ export interface ComposerUpdate {
   answer?: string;
   audioLevel?: number;
   voicePhase?: RuntimeSnapshot['voice']['phase'];
-  speechPending?: boolean;
   failureSettings?: 'voice' | 'head' | null;
   dwellEnabled?: boolean;
   dwellReady?: boolean;
@@ -42,7 +42,8 @@ export interface ComposerUpdate {
 export type ComposerAction =
   | { type: 'request'; text: string }
   | { type: 'listen' | 'dwell'; enabled: boolean }
-  | { type: 'file.select' }
+  | { type: 'listen.submit' }
+  | { type: 'file.select' | 'file.remove' }
   | { type: 'artifact.open'; artifactId: string }
   | { type: 'answer'; taskId: string; questionId: string; answer: string }
   | { type: 'confirm'; taskId: string; questionId: string; approved: boolean }
@@ -82,64 +83,62 @@ export class Composer {
   private frameUpdates = Promise.resolve();
   private leaving = false;
   private replyTaskId: string | null = null;
-  private replyTimer: ReturnType<typeof setTimeout> | undefined;
   private voicePhase: RuntimeSnapshot['voice']['phase'] = 'off';
-  private speechPending = false;
   private failureSettings: 'voice' | 'head' | null = null;
 
   constructor(root: HTMLElement) {
     this.stage.className = 'composer-stage';
-    this.stage.setAttribute('aria-label', 'Kaji composer');
+    this.stage.setAttribute('aria-label', t('Kaji composer'));
     this.stage.innerHTML = `
       <section class="composer-panel" hidden>
-        <form class="composer-editor" hidden aria-label="Type a request">
-          <label class="sr-only" for="composer-input">Your request</label>
-          <textarea id="composer-input" placeholder="Type a request…" rows="2" spellcheck="true"></textarea>
+        <form class="composer-editor" hidden aria-label="${t("Type a request")}">
+          <label class="sr-only" for="composer-input">${t("Your request")}</label>
           <div class="composer-attachments" aria-live="polite" hidden></div>
+          <textarea id="composer-input" placeholder="${t("Type a request…")}" rows="2" spellcheck="true"></textarea>
           <div class="composer-editor-footer">
-            <span class="composer-key-hint">Enter to send</span>
-            <button class="composer-secondary composer-attach" type="button" data-attach><i class="ri-attachment-2" aria-hidden="true"></i> Attach file</button>
-            <button class="composer-primary" type="submit" disabled>Send <i class="ri-arrow-up-line" aria-hidden="true"></i></button>
+            <span class="composer-key-hint">${t("Enter to send")}</span>
+            <button class="composer-secondary composer-attach" type="button" data-attach><i class="ri-attachment-2" aria-hidden="true"></i> ${t("Attach file")}</button>
+            <button class="composer-primary" type="submit" disabled>${t("Send")} <i class="ri-arrow-up-line" aria-hidden="true"></i></button>
           </div>
         </form>
         <section class="composer-question" hidden aria-labelledby="composer-question-title">
           <header class="composer-question-header">
             <h2 id="composer-question-title"></h2>
-            <button class="composer-icon" type="button" data-dismiss aria-label="Dismiss question" title="Dismiss question"><i class="ri-close-line" aria-hidden="true"></i></button>
+            <button class="composer-icon" type="button" data-dismiss aria-label="${t("Dismiss question")}" title="${t("Dismiss question")}"><i class="ri-close-line" aria-hidden="true"></i></button>
           </header>
-          <div class="composer-options" role="group" aria-label="Answer options"></div>
+          <div class="composer-options" role="group" aria-label="${t("Answer options")}"></div>
           <label class="composer-split-option" hidden><input type="checkbox" checked /><span></span></label>
           <label class="composer-custom" hidden>
-            <span class="sr-only">Your answer</span>
-            <input type="text" placeholder="Another answer…" autocomplete="off" />
+            <span class="sr-only">${t("Your answer")}</span>
+            <input type="text" placeholder="${t("Another answer…")}" autocomplete="off" />
           </label>
           <p class="composer-answer" role="status" aria-live="polite" hidden></p>
           <footer class="composer-question-footer">
             <span class="composer-step"></span>
-            <button class="composer-secondary" type="button" data-skip hidden>Skip</button>
-            <button class="composer-secondary" type="button" data-rephrase hidden>Ask differently</button>
-            <button class="composer-secondary" type="button" data-cancel>Cancel</button>
-            <button class="composer-primary" type="button" data-continue disabled>Continue</button>
+            <button class="composer-secondary" type="button" data-skip hidden>${t("Skip")}</button>
+            <button class="composer-secondary" type="button" data-rephrase hidden>${t("Ask differently")}</button>
+            <button class="composer-secondary" type="button" data-cancel>${t("Cancel")}</button>
+            <button class="composer-primary" type="button" data-continue disabled>${t("Continue")}</button>
           </footer>
         </section>
         <section class="composer-notice" hidden>
           <div class="composer-notice-header"><span class="composer-notice-title"></span>
-            <button class="composer-icon" type="button" data-collapse aria-label="Collapse details" title="Collapse details"><i class="ri-subtract-line" aria-hidden="true"></i></button>
+            <button class="composer-icon" type="button" data-collapse aria-label="${t("Collapse details")}" title="${t("Collapse details")}"><i class="ri-subtract-line" aria-hidden="true"></i></button>
           </div>
           <p class="composer-notice-text" role="status"></p>
           <div class="composer-reply-files" hidden></div>
-          <button class="composer-secondary" type="button" data-edit-request hidden>Edit request</button>
+          <button class="composer-secondary" type="button" data-edit-request hidden>${t("Edit request")}</button>
           <button class="composer-secondary" type="button" data-failure-settings hidden></button>
-          <button class="composer-secondary" type="button" data-retry-dwell hidden>Try dwell again</button>
+          <button class="composer-secondary" type="button" data-retry-dwell hidden>${t("Try dwell again")}</button>
         </section>
       </section>
       <div class="composer-pill" data-tauri-drag-region>
-        <span class="composer-brand" title="Drag to move"></span>
-        <button class="composer-prompt" type="button" aria-label="Type a request" aria-expanded="false" aria-controls="composer-panel"><span>Ask Kaji…</span></button>
+        <span class="composer-brand" title="${t("Drag to move")}"></span>
+        <button class="composer-prompt" type="button" aria-label="${t("Type a request")}" aria-expanded="false" aria-controls="composer-panel"><span>${t("Ask Kaji…")}</span></button>
         <span class="composer-divider" aria-hidden="true"></span>
-        <button class="composer-icon composer-voice" type="button" data-dwell-id="voice" aria-label="Start listening" title="Start listening" aria-pressed="false"><i class="ri-mic-line" aria-hidden="true"></i></button>
-        <button class="composer-icon composer-dwell" type="button" data-dwell-id="dwell" aria-label="Start dwell" title="Start dwell with head control" aria-pressed="false"><i class="ri-cursor-line" aria-hidden="true"></i><span class="composer-dwell-copy"><span>Dwell</span><span class="composer-dwell-status">Off</span></span></button>
-        <button class="composer-icon" type="button" data-open-kaji data-dwell-id="main" aria-label="Open Kaji" title="Open Kaji"><i class="ri-settings-3-line" aria-hidden="true"></i></button>
+        <button class="composer-icon composer-voice" type="button" data-dwell-id="voice" aria-label="${t("Start listening")}" title="${t("Start listening")}" aria-pressed="false"><i class="ri-mic-line" aria-hidden="true"></i></button>
+        <button class="composer-icon composer-dwell" type="button" data-dwell-id="dwell" aria-label="${t("Start dwell")}" title="${t("Start dwell with head control")}" aria-pressed="false"><i class="ri-cursor-line" aria-hidden="true"></i><span class="composer-dwell-copy"><span>Dwell</span><span class="composer-dwell-status">${t("Off")}</span></span></button>
+        <button class="composer-icon" type="button" data-open-kaji data-dwell-id="main" aria-label="${t("Open Kaji")}" title="${t("Open Kaji")}"><i class="ri-settings-3-line" aria-hidden="true"></i></button>
       </div>
       <p class="sr-only composer-announcement" role="status" aria-live="polite"></p>`;
     root.appendChild(this.stage);
@@ -185,7 +184,12 @@ export class Composer {
       });
     };
     this.voice.onclick = () => {
-      if (this.recordingVoice) {
+      if (this.voicePhase === 'listening') {
+        this.emit({ type: 'listen.submit' });
+        return;
+      }
+      if (this.voicePhase === 'transcribing') return;
+      if (this.voicePhase === 'starting') {
         this.emit({ type: 'listen', enabled: false });
         return;
       }
@@ -209,7 +213,7 @@ export class Composer {
       ++this.generation;
       this.motion?.cancel();
       try { await this.frameUpdates; await openMainWindow(); }
-      catch { this.leaving = false; this.update({ state: 'failed', message: 'Couldn’t open Kaji. Try again.' }); }
+      catch { this.leaving = false; this.update({ state: 'failed', message: t('Couldn’t open Kaji. Try again.') }); }
     };
     this.input.oninput = () => {
       this.get<HTMLButtonElement>('.composer-editor button[type="submit"]').disabled = !this.input.value.trim();
@@ -253,7 +257,7 @@ export class Composer {
         await openSettingsWindow(this.failureSettings);
       } catch {
         this.leaving = false;
-        this.update({ state: 'failed', message: 'Couldn’t open settings. Try again.' });
+        this.update({ state: 'failed', message: t('Couldn’t open settings. Try again.') });
       }
     };
     this.get<HTMLButtonElement>('[data-skip]').onclick = () => {
@@ -276,13 +280,15 @@ export class Composer {
     window.addEventListener('resize', () => this.availableWidth());
     window.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || !this.currentPanel) return;
+      if (this.question && this.currentPanel === 'question') {
+        if (this.question.taskId) this.emit({ type: 'dismiss', taskId: this.question.taskId, questionId: this.question.id });
+      }
       void this.openPanel(null, false).then(() => this.prompt.focus({ preventScroll: true }));
     });
   }
 
   update(update: ComposerUpdate): void {
     if (update.questionId && update.questionId !== this.question?.id) return;
-    const speechWasBusy = this.speechPending || this.voicePhase === 'speaking';
     const wasDwellReady = this.dwellReady && this.dwellEnabled && this.headPhase === 'tracking';
     const showFailure = update.state === 'failed' && this.state !== 'failed';
     if (update.question !== undefined) {
@@ -296,9 +302,6 @@ export class Composer {
     }
     if (update.state) this.state = update.state;
     if (update.voicePhase !== undefined) this.voicePhase = update.voicePhase;
-    if (update.speechPending !== undefined) this.speechPending = update.speechPending;
-    if (this.state !== 'ready' || this.question || this.speechPending || this.voicePhase === 'speaking') clearTimeout(this.replyTimer);
-    else if (speechWasBusy && this.replyTaskId) this.scheduleReplyDismiss();
     if (update.failureSettings !== undefined) this.failureSettings = update.failureSettings;
     if (update.message !== undefined) this.get('.composer-notice-text').textContent = update.message;
     if (update.transcript !== undefined) {
@@ -328,7 +331,7 @@ export class Composer {
     } else if (this.dwellReady && !wasDwellReady) {
       clearTimeout(this.dwellCheckTimer);
       this.mark.element.dataset.dwellCheck = 'true';
-      this.get('.composer-announcement').textContent = 'Dwell ready. Hold still to click.';
+      this.get('.composer-announcement').textContent = t('Dwell ready. Hold still to click.');
       this.dwellCheckTimer = setTimeout(() => { delete this.mark.element.dataset.dwellCheck; }, 3000);
     }
   }
@@ -337,21 +340,25 @@ export class Composer {
     const list = this.get('.composer-attachments');
     list.replaceChildren();
     for (const artifact of attachments) {
-      const item = document.createElement('span'); item.className = 'composer-attachment';
-      const icon = document.createElement('i'); icon.className = 'ri-attachment-2'; icon.setAttribute('aria-hidden', 'true');
-      const name = document.createElement('span'); name.textContent = artifact.name;
-      item.append(icon, name); list.append(item);
+      const item = document.createElement('div'); item.className = 'composer-attachment';
+      const icon = document.createElement('i'); icon.className = 'ri-file-2-line'; icon.setAttribute('aria-hidden', 'true');
+      const name = document.createElement('span'); name.textContent = artifact.name; name.title = artifact.name;
+      const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'composer-attachment-remove';
+      remove.setAttribute('aria-label', t('Remove {name}', { name: artifact.name }));
+      const close = document.createElement('i'); close.className = 'ri-close-line'; close.setAttribute('aria-hidden', 'true');
+      remove.append(close); remove.onclick = () => this.emit({ type: 'file.remove' });
+      item.append(icon, name, remove); list.append(item);
     }
     list.hidden = attachments.length === 0;
     void this.resize();
   }
 
   private statusLabel(): string {
-    if (this.state === 'failed' && this.failureSettings === 'head') return 'Dwell unavailable';
-    if (this.state === 'failed' && this.failureSettings === 'voice') return 'Mic unavailable';
-    if (this.voicePhase === 'starting') return 'Opening mic…';
-    if (this.voicePhase === 'wake' && this.state === 'ready') return 'Say “Hey Kaji”…';
-    return this.voicePhase === 'transcribing' ? 'Transcribing…' : labels[this.state];
+    if (this.state === 'failed' && this.failureSettings === 'head') return t('Dwell unavailable');
+    if (this.state === 'failed' && this.failureSettings === 'voice') return t('Mic unavailable');
+    if (this.voicePhase === 'starting') return t('Opening mic…');
+    if (this.voicePhase === 'wake' && this.state === 'ready') return t('Say “Hey Kaji”…');
+    return this.voicePhase === 'transcribing' ? t('Transcribing…') : t(labels[this.state]);
   }
 
   private get recordingVoice(): boolean {
@@ -364,24 +371,27 @@ export class Composer {
     if (this.prompt.dataset.transcript !== 'true') this.prompt.querySelector('span')!.textContent = this.statusLabel();
     const busy = this.state === 'thinking' || this.state === 'working';
     const listening = this.recordingVoice;
-    const label = listening ? 'Cancel recording' : busy ? 'Stop task' : this.voicePhase === 'wake' ? 'Speak now' : 'Start listening';
+    const label = this.voicePhase === 'listening' ? t('Send voice request')
+      : this.voicePhase === 'transcribing' ? t('Transcribing…')
+      : listening ? t('Cancel recording') : busy ? t('Stop task') : this.voicePhase === 'wake' ? t('Speak now') : t('Start listening');
     this.voice.setAttribute('aria-label', label);
-    this.voice.title = this.voicePhase === 'wake' && !busy ? 'Listening for “Hey Kaji”. Click to speak now.' : label;
+    this.voice.disabled = this.voicePhase === 'transcribing';
+    this.voice.title = this.voicePhase === 'wake' && !busy ? t('Listening for “Hey Kaji”. Click to speak now.') : label;
     this.voice.setAttribute('aria-pressed', String(listening));
-    this.voice.querySelector('i')!.className = listening ? 'ri-mic-fill' : busy ? 'ri-stop-line' : 'ri-mic-line';
+    this.voice.querySelector('i')!.className = this.voicePhase === 'listening' ? 'ri-send-plane-fill' : listening ? 'ri-mic-fill' : busy ? 'ri-stop-line' : 'ri-mic-line';
     this.dwell.setAttribute('aria-pressed', String(this.dwellEnabled));
-    this.dwell.setAttribute('aria-label', this.dwellEnabled ? 'Stop dwell' : 'Start dwell');
+    this.dwell.setAttribute('aria-label', t(this.dwellEnabled ? 'Stop dwell' : 'Start dwell'));
     const feedback = dwellFeedback({enabled:this.dwellEnabled, dwellEnabled:this.dwellEnabled, dwellReady:this.dwellReady, phase:this.headPhase, reason:this.headReason});
     this.dwell.dataset.ready = String(this.dwellReady && this.dwellEnabled);
     this.dwell.querySelector('.composer-dwell-status')!.textContent = feedback.status;
     this.dwell.title = feedback.hint;
-    this.get('.composer-notice-title').textContent = listening ? this.statusLabel() : this.state === 'failed' ? this.failureSettings === 'head' ? 'Dwell unavailable' : 'Couldn’t continue' : this.replyTaskId ? 'Kaji’s reply' : labels[this.state];
+    this.get('.composer-notice-title').textContent = listening ? this.statusLabel() : this.state === 'failed' ? this.failureSettings === 'head' ? t('Dwell unavailable') : t('Couldn’t continue') : this.replyTaskId ? t('Kaji’s reply') : t(labels[this.state]);
     this.get('[data-edit-request]').hidden = this.state !== 'failed' || this.failureSettings !== null;
     const settings = this.get('[data-failure-settings]');
     settings.hidden = this.state !== 'failed' || this.failureSettings === null;
-    settings.textContent = this.failureSettings === 'head' ? 'Head Control' : 'Voice & Audio';
+    settings.textContent = this.failureSettings === 'head' ? t('Head Control') : t('Voice & Audio');
     this.get('[data-retry-dwell]').hidden = this.state !== 'failed' || this.failureSettings !== 'head';
-    this.prompt.setAttribute('aria-label', listening ? 'Show recording status' : this.state === 'failed' ? 'Show error details' : this.question ? 'Open question' : busy ? 'Show task details' : 'Type a request');
+    this.prompt.setAttribute('aria-label', t(listening ? 'Show recording status' : this.state === 'failed' ? 'Show error details' : this.question ? 'Open question' : busy ? 'Show task details' : 'Type a request'));
     if (this.mark.element.dataset.dwellCheck !== 'true') this.get('.composer-announcement').textContent = this.statusLabel();
   }
 
@@ -413,7 +423,7 @@ export class Composer {
     if (!splitOption.hidden && split) {
       const checkbox = splitOption.querySelector<HTMLInputElement>('input')!;
       checkbox.checked = split.enabled;
-      splitOption.querySelector('span')!.textContent = `Split screen: ${split.userWindow} | ${split.taskWindow}`;
+      splitOption.querySelector('span')!.textContent = t('Split screen: {userWindow} | {taskWindow}', { userWindow: split.userWindow, taskWindow: split.taskWindow });
       checkbox.onchange = () => { this.splitScreen = checkbox.checked; };
     }
     this.customAnswer.value = '';
@@ -421,8 +431,8 @@ export class Composer {
     this.get('[data-skip]').hidden = !question.optional;
     this.get('[data-rephrase]').hidden = question.kind !== 'method' || question.options.some((option) => option.value === 'rephrase');
     this.get('[data-cancel]').hidden = !!question.optional && question.kind !== 'method';
-    this.get('[data-continue]').textContent = question.kind === 'approval' ? 'Confirm' : 'Continue';
-    this.get('.composer-step').textContent = question.total && question.step ? `${question.step} of ${question.total}` : '';
+    this.get('[data-continue]').textContent = question.kind === 'approval' ? t('Confirm') : t('Continue');
+    this.get('.composer-step').textContent = question.total && question.step ? t('{step} of {total}', { step: question.step, total: question.total }) : '';
     this.setAnswer('');
   }
 
@@ -437,7 +447,7 @@ export class Composer {
     const valid = !!this.answer && (!!this.question?.allowCustom || !!option || (this.question?.kind === 'approval' && ['approve', 'reject'].includes(this.answer)));
     const caption = this.get('.composer-answer');
     caption.hidden = !this.answer;
-    caption.textContent = valid ? `Your answer: ${option?.label ?? this.answer}` : 'Choose one of the available answers.';
+    caption.textContent = valid ? t('Your answer: {answer}', { answer: option?.label ?? this.answer }) : t('Choose one of the available answers.');
     this.get<HTMLButtonElement>('[data-continue]').disabled = !valid;
     this.saveDraft();
     if (this.currentPanel === 'question') void this.resize();
@@ -445,8 +455,8 @@ export class Composer {
 
   private questionOptions(): ComposerQuestion['options'] {
     if (this.question?.kind === 'approval') return [
-      { id: 'approve', label: 'Approve', value: 'approve' },
-      { id: 'reject', label: 'Reject', value: 'reject' },
+      { id: 'approve', label: t('Approve'), value: 'approve' },
+      { id: 'reject', label: t('Reject'), value: 'reject' },
     ];
     return this.question?.options ?? [];
   }
@@ -480,8 +490,8 @@ export class Composer {
   }
 
   showReply(taskId: string | null, artifacts: ArtifactReference[]): void {
+    if (this.recordingVoice) return;
     if (taskId === this.replyTaskId) return;
-    clearTimeout(this.replyTimer);
     this.replyTaskId = taskId;
     const files = this.get('.composer-reply-files');
     files.replaceChildren();
@@ -497,15 +507,6 @@ export class Composer {
     }
     this.renderState();
     void this.openPanel('notice');
-    if (!this.speechPending && this.voicePhase !== 'speaking') this.scheduleReplyDismiss();
-  }
-
-  private scheduleReplyDismiss(): void {
-    clearTimeout(this.replyTimer);
-    const taskId = this.replyTaskId;
-    this.replyTimer = setTimeout(() => {
-      if (this.replyTaskId === taskId && this.state === 'ready' && !this.question && this.desiredPanel === 'notice') void this.openPanel(null);
-    }, 3000);
   }
 
   private async openPanel(next: Panel, animate = true): Promise<void> {
@@ -566,7 +567,7 @@ export class Composer {
     this.frameKey = key;
     this.frameUpdates = this.frameUpdates.catch(() => {}).then(() => setComposerFrame(width, height));
     try { await this.frameUpdates; }
-    catch { this.frameKey = ''; this.get('.composer-announcement').textContent = 'Couldn’t resize the composer'; }
+    catch { this.frameKey = ''; this.get('.composer-announcement').textContent = t('Couldn’t resize the composer'); }
     this.availableWidth();
   }
 
@@ -622,41 +623,41 @@ async function initComposer(): Promise<void> {
     } : null;
     composer.update({
       state,
-      message: snapshot.voice.phase === 'starting' ? 'Waiting for audio from your microphone.'
-        : snapshot.voice.phase === 'listening' ? 'Speak now. Pause when you’re done to send.'
-        : snapshot.voice.phase === 'transcribing' ? 'Turning your speech into a request.'
+      message: snapshot.voice.phase === 'starting' ? t('Waiting for audio from your microphone.')
+        : snapshot.voice.phase === 'listening' ? t('Speak now. Pause or click Send to submit.')
+        : snapshot.voice.phase === 'transcribing' ? t('Turning your speech into a request.')
         : snapshot.voice.phase === 'error' ? snapshot.voice.reason
         : failureSettings === 'head' ? (snapshot.head.reason.includes('manual takeover')
-          ? 'Mouse or keyboard input stopped dwell. Start Dwell again and hold still to calibrate.'
+          ? t('Mouse or keyboard input stopped dwell. Start Dwell again and hold still to calibrate.')
           : snapshot.head.reason)
         : snapshot.task?.message || snapshot.message,
       failureSettings,
       transcript: ['starting', 'listening', 'transcribing', 'error'].includes(snapshot.voice.phase) ? '' : snapshot.voice.transcript,
       voicePhase: snapshot.voice.phase,
-      speechPending: !!snapshot.voice.pendingSpeech,
       ...(questionChanged ? { question } : {}),
       audioLevel: snapshot.voice.audioLevel,
-      attachments: snapshot.task?.artifacts ?? [],
+      attachments: snapshot.attachments ?? [],
       dwellEnabled: snapshot.head.enabled && snapshot.head.dwellEnabled,
       dwellReady: snapshot.head.dwellReady,
       headSessionId: snapshot.head.sessionId,
       headPhase: snapshot.head.phase,
       headReason: snapshot.head.reason,
-      dwellProgress: snapshot.overlay.dwellProgress,
+      dwellProgress: snapshot.head.dwellProgress,
       dwellTarget: undefined,
     });
     composer.showReply(phase === 'complete' && snapshot.task ? snapshot.task.id : null, snapshot.task?.artifacts ?? []);
   };
-  const unlisten = onRuntimeUpdate(apply, () => composer.update({ state: 'failed', message: 'Kaji runtime is unavailable.' }));
-  const stopShortcutErrors = onShortcutError(message => composer.update({ state: 'failed', message }));
+  const unlisten = onRuntimeUpdate(apply, () => composer.update({ state: 'failed', message: t('Kaji runtime is unavailable.') }));
   const onAction = async (event: Event) => {
     const action = (event as CustomEvent<ComposerAction>).detail;
     let command: RuntimeAction;
     switch (action.type) {
       case 'request': command = taskRequestAction(action.text, current?.activeConversationId ?? undefined); break;
       case 'listen': command = { type: 'listen', enabled: action.enabled, immediate: true }; break;
+      case 'listen.submit': command = action; break;
       case 'dwell': command = { type: 'dwell', enabled: action.enabled }; break;
       case 'file.select': command = { type: 'file.select' }; break;
+      case 'file.remove': command = { type: 'file.remove' }; break;
       case 'artifact.open': command = action; break;
       case 'answer': command = { type: 'answer', taskId: action.taskId, questionId: action.questionId, answer: action.answer }; break;
       case 'confirm': command = { type: 'confirm', taskId: action.taskId, questionId: action.questionId, approved: action.approved }; break;
@@ -672,11 +673,11 @@ async function initComposer(): Promise<void> {
       if (action.type === 'request' && snapshot.task?.request === action.text) composer.clearSubmittedRequest(action.text);
       if (rephrase) composer.restoreRequest(snapshot.task?.request || originalRequest);
     } catch (error) {
-      composer.update({ state: 'failed', message: error instanceof Error ? error.message : 'Could not reach Kaji runtime.' });
+      composer.update({ state: 'failed', message: error instanceof Error ? error.message : t('Could not reach Kaji runtime.') });
     }
   };
   window.addEventListener('kaji:composer-action', onAction);
-  window.addEventListener('pagehide', () => { unlisten(); stopShortcutErrors(); window.removeEventListener('kaji:composer-action', onAction); }, { once: true });
+  window.addEventListener('pagehide', () => { unlisten(); window.removeEventListener('kaji:composer-action', onAction); }, { once: true });
   await unlisten.ready;
 }
 

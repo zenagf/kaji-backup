@@ -14,6 +14,8 @@ use std::{
 };
 
 const MANUAL_IDLE_MS: f64 = 1500.;
+const DWELL_HIT_FRESH_MS: f64 = 300.;
+const DWELL_HIT_GRACE_MS: f64 = 500.;
 
 struct HitObservation {
     point: Point,
@@ -36,7 +38,7 @@ pub struct Status {
     pub clicks: u64,
     pub dwell_progress: f64,
     pub dwell_ready: bool,
-    pub dwell_target: Option<Rect>,
+    pub dwell_rect: Option<Rect>,
     pub last_click: Option<Point>,
     pub cursor: Option<Point>,
     pub now_ms: f64,
@@ -60,6 +62,7 @@ struct State {
     dwell_enabled: bool,
     hit: Option<HitObservation>,
     dwell_target: Option<crate::uia::DwellTarget>,
+    dwell_target_at: f64,
     sequence: u64,
     captured: f64,
     motion_at: f64,
@@ -90,7 +93,7 @@ impl State {
                 clicks: 0,
                 dwell_progress: 0.,
                 dwell_ready: false,
-                dwell_target: None,
+                dwell_rect: None,
                 last_click: None,
                 cursor: None,
                 now_ms: 0.,
@@ -112,6 +115,7 @@ impl State {
             dwell_enabled: true,
             hit: None,
             dwell_target: None,
+            dwell_target_at: 0.,
             sequence: 0,
             captured: 0.,
             motion_at: 0.,
@@ -345,7 +349,7 @@ impl State {
     }
     fn clickable_target(&self, now: f64, point: Point) -> Option<&crate::uia::DwellTarget> {
         let hit = self.hit.as_ref()?;
-        if !(0. ..=300.).contains(&(now - hit.at))
+        if !(0. ..=DWELL_HIT_FRESH_MS).contains(&(now - hit.at))
             || hit.point.distance(point) > self.config.dwell_radius
         {
             return None;
@@ -355,22 +359,53 @@ impl State {
             .filter(|target| target.rect.contains(point))
     }
 
-    fn refresh_dwell_status(&mut self, now: f64) {
-        self.status.dwell_target = (self.status.phase == "tracking"
-            && now - self.captured <= 180.
-            && self.dwell_enabled
-            && self.dwell.armed())
-        .then(|| {
-            self.status
-                .cursor
-                .and_then(|point| self.clickable_target(now, point))
-        })
-        .flatten()
-        .map(|target| target.rect);
-        self.status.dwell_ready = self.status.dwell_target.is_some();
-        if !self.status.dwell_ready {
-            self.status.dwell_progress = 0.;
-        }
+    fn advance_dwell(
+        &mut self,
+        now: f64,
+        point: Point,
+        hwnd: isize,
+        pid: u32,
+        allow_click: bool,
+    ) -> bool {
+        let hit = self
+            .clickable_target(now, point)
+            .filter(|target| target.hwnd == hwnd && target.pid == pid)
+            .cloned();
+        let same_control = hit.as_ref().is_some_and(|target| {
+            self.dwell_target
+                .as_ref()
+                .is_some_and(|previous| previous.same_control(target))
+        });
+        let clicked = if let Some(target) = hit {
+            self.dwell_target_at = self.hit.as_ref().unwrap().at;
+            self.dwell_target = Some(target);
+            if same_control {
+                self.dwell
+                    .update_allowed(now, point, &self.config, allow_click)
+            } else {
+                self.dwell.reset_progress(now, point, &self.config);
+                false
+            }
+        } else if now - self.dwell_target_at <= DWELL_HIT_GRACE_MS
+            && self.dwell_target.as_ref().is_some_and(|target| {
+                target.hwnd == hwnd && target.pid == pid && target.rect.contains(point)
+            })
+        {
+            // Keep the feedback during a provider dropout, but require a fresh hit to click.
+            self.dwell.update_allowed(now, point, &self.config, false);
+            false
+        } else {
+            self.dwell_target = None;
+            self.dwell.reset_progress(now, point, &self.config);
+            false
+        };
+        self.status.dwell_progress = self.dwell.progress(&self.config);
+        self.status.dwell_rect = self
+            .dwell_target
+            .as_ref()
+            .filter(|_| self.status.dwell_progress > 0.)
+            .map(|target| target.rect);
+        clicked
     }
 }
 struct Shared {
@@ -491,6 +526,9 @@ impl Engine {
                 None => Dwell::default(),
             };
             state.status.dwell_progress = 0.;
+            state.status.dwell_rect = None;
+            state.hit = None;
+            state.dwell_target = None;
         }
         Ok(())
     }
@@ -592,8 +630,18 @@ impl Engine {
             .lock()
             .map_err(|_| "native executor state poisoned")?;
         s.status.now_ms = self.now_ms();
-        let now = s.status.now_ms;
-        s.refresh_dwell_status(now);
+        if s.status.phase != "tracking" {
+            s.status.dwell_progress = 0.;
+            s.status.dwell_rect = None;
+        }
+        s.status.dwell_ready = s.status.phase == "tracking"
+            && s.status.now_ms - s.captured <= 180.
+            && s.dwell_enabled
+            && (s.status.dwell_rect.is_some()
+                || s.status
+                    .cursor
+                    .is_some_and(|point| s.clickable_target(s.status.now_ms, point).is_some()))
+            && s.dwell.armed();
         Ok(s.status.clone())
     }
 }
@@ -623,6 +671,7 @@ fn authorized(shared: &Shared, s: &State) -> Result<()> {
 }
 fn tick(shared: &Shared, s: &mut State, now: f64) -> Result<()> {
     s.status.dwell_progress = 0.;
+    s.status.dwell_rect = None;
     let manual = shared.signals.manual.load(Ordering::SeqCst);
     if manual != s.manual {
         s.yield_to_manual(manual, native::cursor()?, now);
@@ -685,7 +734,6 @@ fn tick(shared: &Shared, s: &mut State, now: f64) -> Result<()> {
         return Ok(());
     };
     if delta.x != 0. || delta.y != 0. {
-        s.dwell.update_allowed(now, current, &s.config, false);
         let next = native::clamp_to_monitors(
             Point {
                 x: current.x + delta.x,
@@ -698,10 +746,7 @@ fn tick(shared: &Shared, s: &mut State, now: f64) -> Result<()> {
             shared.physical.run(|| native::move_to(next, &s.monitors))?;
             s.status.moves += 1;
             s.pending_destination = Some((next, now));
-            return Ok(());
         }
-        s.dwell.reset_progress(now, current, &s.config);
-        return Ok(());
     }
     let actual = native::cursor()?;
     s.expected = Some(actual);
@@ -719,37 +764,35 @@ fn tick(shared: &Shared, s: &mut State, now: f64) -> Result<()> {
         s.dwell.suspend(now);
         return Ok(());
     }
-    let target = s
-        .clickable_target(now, actual)
-        .cloned()
-        .filter(|target| native::window_at(actual) == target.hwnd);
-    if target.is_none() || target != s.dwell_target {
-        s.dwell.reset_progress(now, actual, &s.config);
-        s.dwell_target = target;
-        return Ok(());
-    }
-    if s.dwell.update(now, actual, &s.config) {
+    let hwnd = native::window_at(actual);
+    let pid = native::window_pid(hwnd);
+    // Wait for Windows to apply the move before committing a click.
+    if s.advance_dwell(now, actual, hwnd, pid, s.pending_destination.is_none()) {
         authorized(shared, s)?;
         native::interactive_desktop()?;
         if native::modifiers_down() {
             s.yield_to_manual(shared.signals.manual.load(Ordering::SeqCst), actual, now);
             return Ok(());
         }
-        if let Some((hwnd, pid)) = s.target {
-            if native::window_pid(hwnd) != pid {
-                return Err("dwell target window is stale".into());
+        let clicked = shared.physical.run(|| {
+            authorized(shared, s)?;
+            if native::cursor()? != actual
+                || native::window_at(actual) != hwnd
+                || native::window_pid(hwnd) != pid
+            {
+                return Ok(false);
             }
-            if native::window_at(actual) != hwnd {
-                s.dwell.reset_progress(now, actual, &s.config);
-                return Ok(());
-            }
+            native::click()?;
+            Ok(true)
+        })?;
+        if clicked {
+            s.status.clicks += 1;
+            s.status.last_click = Some(actual);
+        } else {
+            s.dwell = Dwell::default();
+            s.dwell_target = None;
         }
-        authorized(shared, s)?;
-        shared.physical.run(native::click)?;
-        s.status.clicks += 1;
-        s.status.last_click = Some(actual);
     }
-    s.status.dwell_progress = s.dwell.progress(&s.config);
     Ok(())
 }
 
@@ -788,6 +831,7 @@ mod tests {
             at: 100.,
             target: Some(crate::uia::DwellTarget {
                 hwnd: 123,
+                pid: 45,
                 runtime_id: vec![1, 2],
                 rect: Rect {
                     left: 10,
@@ -808,8 +852,9 @@ mod tests {
     }
 
     #[test]
-    fn dwell_highlight_exists_only_while_the_real_target_is_ready() {
+    fn dwell_survives_hit_dropouts_but_only_clicks_a_fresh_matching_control() {
         let mut s = State::stopped();
+        s.config.dwell_ms = 500;
         let point = Point { x: 20., y: 20. };
         let rect = Rect {
             left: 10,
@@ -817,53 +862,46 @@ mod tests {
             right: 50,
             bottom: 50,
         };
-        s.status.phase = "tracking".into();
-        s.status.cursor = Some(point);
-        s.captured = 100.;
-        s.dwell.update(100., point, &s.config);
-        s.hit = Some(HitObservation {
-            point,
-            at: 100.,
-            target: Some(crate::uia::DwellTarget {
-                hwnd: 123,
-                runtime_id: vec![1, 2],
-                rect,
-            }),
-        });
-        s.refresh_dwell_status(200.);
-        assert!(s.status.dwell_ready);
-        assert_eq!(s.status.dwell_target, Some(rect));
-        for event in ["off", "stale", "paused", "blank", "clicked"] {
+        let target = crate::uia::DwellTarget {
+            hwnd: 123,
+            pid: 45,
+            runtime_id: vec![1, 2],
+            rect,
+        };
+        for now in (0..=500).step_by(50) {
             s.hit = Some(HitObservation {
                 point,
-                at: 100.,
-                target: Some(crate::uia::DwellTarget {
-                    hwnd: 123,
-                    runtime_id: vec![1, 2],
-                    rect,
+                at: f64::from(now),
+                target: (now % 100 == 0 && now < 500).then(|| {
+                    let mut target = target.clone();
+                    target.rect.right += now / 100;
+                    target
                 }),
             });
-            s.dwell = Dwell::default();
-            s.dwell.update(100., point, &s.config);
-            s.dwell_enabled = event != "off";
-            s.status.phase = if event == "paused" {
-                "mouse"
-            } else {
-                "tracking"
+            assert!(!s.advance_dwell(f64::from(now), point, 123, 45, true));
+            if now > 0 {
+                assert_eq!(s.status.dwell_progress, f64::from(now) / 500.);
+                assert!(s.status.dwell_rect.is_some());
             }
-            .into();
-            if event == "blank" {
-                s.hit = None;
-            }
-            if event == "clicked" {
-                s.dwell = Dwell::require_departure(point, 200.);
-            }
-            s.status.dwell_progress = 0.4;
-            s.refresh_dwell_status(if event == "stale" { 500. } else { 200. });
-            assert!(!s.status.dwell_ready, "{event}");
-            assert_eq!(s.status.dwell_target, None, "{event}");
-            assert_eq!(s.status.dwell_progress, 0., "{event}");
         }
+        s.hit = Some(HitObservation {
+            point,
+            at: 550.,
+            target: Some(target.clone()),
+        });
+        assert!(s.advance_dwell(550., point, 123, 45, true));
+        assert!(!s.advance_dwell(600., point, 123, 45, true));
+
+        s.dwell = Dwell::default();
+        assert!(!s.advance_dwell(650., point, 123, 45, false));
+        assert!(!s.advance_dwell(700., point, 123, 45, false));
+        s.hit.as_mut().unwrap().target = None;
+        assert!(!s.advance_dwell(750., point, 123, 46, true));
+        assert!(
+            s.dwell_target.is_none(),
+            "a different window owner must clear the target"
+        );
+        assert_eq!(s.status.dwell_progress, 0.);
     }
     #[test]
     fn camera_warmup_accepts_other_input_but_not_escape_or_cancellation() {

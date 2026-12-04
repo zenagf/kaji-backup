@@ -42,6 +42,18 @@ try {
   await worker.stop(); worker = await start();
   assert.equal((await worker.fetch('http://budget/devices/authorize', { method: 'POST', body: JSON.stringify({ digest: 'a'.repeat(64), scope: 'session' }) })).status, 200);
   assert.equal((await worker.fetch('http://budget/devices/authorize', { method: 'POST', body: JSON.stringify({ digest: 'c'.repeat(64), scope: 'session' }) })).status, 401);
+  const authorizeChat = () => worker.fetch('http://budget/devices/authorize', {
+    method: 'POST', body: JSON.stringify({ digest: 'a'.repeat(64), scope: 'chat' }),
+  });
+  for (let i = 0; i < 100; i++) assert.equal((await authorizeChat()).status, 200);
+  assert.equal((await authorizeChat()).status, 429);
+  options.vars.DEVICE_CHAT_RESET = `${new Date().toISOString().slice(0, 10)}:${'a'.repeat(64)}`;
+  await worker.stop(); worker = await start();
+  assert.equal((await authorizeChat()).status, 200);
+  await worker.stop(); worker = await start();
+  for (let i = 1; i < 100; i++) assert.equal((await authorizeChat()).status, 200);
+  assert.equal((await authorizeChat()).status, 429);
+  console.log('PASS: The targeted chat reset restores one allowance and remains consumed across restart.');
   console.log('PASS: Device enrollment persists in the actual SQLite binding and unregistered credentials remain rejected.');
   console.log("PASS: actual workerd/SQLite binding serializes owner and service quotas, rejects forged release, and persists reservations across restart. No model requests.");
 } finally { await worker.stop(); }

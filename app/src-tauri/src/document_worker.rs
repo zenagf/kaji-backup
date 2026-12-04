@@ -43,6 +43,17 @@ pub enum DocumentOperation {
     SetTitle {
         text: String,
     },
+    SetPageSize {
+        size: PaperSize,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaperSize {
+    A4,
+    Letter,
+    Legal,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

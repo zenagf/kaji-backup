@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import type { RuntimeSnapshot, ServiceCapability } from '../../../shared/runtime';
 import { dispatchRuntime, onRuntimeUpdate, setupSliderFill } from '../ipc';
 import { playSendCue } from '../../audio-cue';
@@ -10,24 +11,25 @@ const voiceDescriptions: Record<string,string> = {
 };
 function voiceLabel(name: string): string {
   const first = name.split(/\s+[-–—]\s+/)[0]!.trim();
-  return voiceDescriptions[first] ? `${first} — ${voiceDescriptions[first]}` : first;
+  return voiceDescriptions[first] ? `${first} · ${t(voiceDescriptions[first])}` : first;
 }
 
 function setServiceStatus(node: HTMLElement, name: string, capability?: ServiceCapability, error = false): void {
   node.className = `voice-service-status ${error ? 'error' : capability?.available ? 'available' : 'unavailable'}`;
   node.setAttribute('role', error ? 'alert' : 'status');
-  const text = error ? `Could not check ${name}.`
-    : !capability ? `Checking ${name}…`
-    : capability.available ? `${name} is ready.`
-    : capability.reason || `${name} is unavailable.`;
+  const values = { name: t(name) };
+  const text = error ? t('Could not check {name}.', values)
+    : !capability ? t('Checking {name}…', values)
+    : capability.available ? t('{name} is ready.', values)
+    : capability.reason || t('{name} is unavailable.', values);
   if (node.textContent !== text) node.textContent = text;
 }
 
 function populateDevices(select: HTMLSelectElement, devices: MediaDeviceInfo[], kind: MediaDeviceKind, selected: string): void {
   const matches = devices.filter((device) => device.kind === kind);
-  select.replaceChildren(new Option(kind === 'audioinput' ? 'Automatic' : 'System default', ''));
+  select.replaceChildren(new Option(t(kind === 'audioinput' ? 'Windows default' : 'System default'), ''));
   matches.forEach((device, index) => {
-    const label = device.label || `${kind === 'audioinput' ? 'Microphone' : 'Speaker'} ${index + 1}`;
+    const label = device.label || `${kind === 'audioinput' ? t('Microphone') : t('Speaker')} ${index + 1}`;
     select.add(new Option(label, device.deviceId, false, device.deviceId === selected));
   });
   if (!matches.some((device) => device.deviceId === selected)) select.value = '';
@@ -41,75 +43,75 @@ export function renderVoiceAudioPage(): HTMLElement {
   container.innerHTML = `
     <div class="settings-page-header">
       <div class="header-icon-box"><i class="ri-mic-line" aria-hidden="true"></i></div>
-      <div class="header-text-group"><h2 class="header-title">Voice & Audio</h2></div>
+      <div class="header-text-group"><h2 class="header-title">${t("Voice & Audio")}</h2></div>
     </div>
     <div class="kaji-card">
-      <div class="kaji-card-title">Microphone</div>
+      <div class="kaji-card-title">${t("Microphone")}</div>
       <div class="voice-device-row">
-        <label for="va-mic-select">Input device</label>
+        <label for="va-mic-select">${t("Input device")}</label>
         <div class="voice-controls">
-          <select class="kaji-select" id="va-mic-select" aria-label="Input device"><option value="">Automatic</option></select>
-          <div class="mic-meter-row" id="vu-meter" role="img" aria-label="Microphone level">
+          <select class="kaji-select" id="va-mic-select" aria-label="${t("Input device")}"><option value="">${t("Windows default")}</option></select>
+          <div class="mic-meter-row" id="vu-meter" role="img" aria-label="${t("Microphone level")}">
             ${Array.from({ length: 10 }, () => '<div class="meter-bar"></div>').join('')}
           </div>
-          <button class="btn-secondary" id="test-mic-btn" type="button"><i class="ri-play-line" aria-hidden="true"></i> Test microphone</button>
+          <button class="btn-secondary" id="test-mic-btn" type="button"><i class="ri-play-line" aria-hidden="true"></i> ${t("Test microphone")}</button>
         </div>
       </div>
       <div class="voice-device-row voice-noise-row">
-        <label for="va-noise-toggle">Noise suppression</label>
+        <label for="va-noise-toggle">${t("Noise suppression")}</label>
         <label class="toggle-switch"><input type="checkbox" id="va-noise-toggle" ${settings.noise_suppression ? 'checked' : ''} /><span class="toggle-slider"></span></label>
       </div>
       <p class="voice-service-status" id="va-mic-status" role="status" hidden></p>
     </div>
     <div class="kaji-card">
-      <div class="kaji-card-title">Wake word & listening</div>
+      <div class="kaji-card-title">${t("Wake word & listening")}</div>
       <div class="settings-row">
-        <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-broadcast-line" aria-hidden="true"></i></div><div class="settings-row-text"><div class="settings-row-label">Voice activation</div></div></div>
+        <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-broadcast-line" aria-hidden="true"></i></div><div class="settings-row-text"><div class="settings-row-label">${t("Voice activation")}</div></div></div>
         <label class="toggle-switch"><input type="checkbox" id="va-voice-act-toggle" ${settings.voice_activation ? 'checked' : ''} /><span class="toggle-slider"></span></label>
       </div>
       <div class="settings-row">
-        <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-sound-module-line" aria-hidden="true"></i></div><div class="settings-row-text"><div class="settings-row-label">Wake phrase</div></div></div>
+        <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-sound-module-line" aria-hidden="true"></i></div><div class="settings-row-text"><div class="settings-row-label">${t("Wake phrase")}</div></div></div>
         <span class="voice-fixed-value">Hey Kaji</span>
       </div>
       <div class="voice-device-row voice-sensitivity-row">
-        <label for="va-sens-slider">Input sensitivity</label>
+        <label for="va-sens-slider">${t("Input sensitivity")}</label>
         <div class="kaji-slider-wrap"><input type="range" min="0" max="100" value="${settings.input_sensitivity}" class="kaji-slider" id="va-sens-slider" /><span id="va-sens-value">${settings.input_sensitivity}%</span></div>
       </div>
       <div class="voice-device-row">
-        <label for="va-rec-lang-select">Recognition language</label>
-        <select class="kaji-select" id="va-rec-lang-select" aria-label="Recognition language">
-          ${LANGUAGE_OPTIONS.map((language) => `<option value="${language}" ${settings.recognition_language === language ? 'selected' : ''}>${language}</option>`).join('')}
+        <label for="va-rec-lang-select">${t("Recognition language")}</label>
+        <select class="kaji-select" id="va-rec-lang-select" aria-label="${t("Recognition language")}">
+          ${LANGUAGE_OPTIONS.map((language) => `<option value="${language}" ${settings.recognition_language === language ? 'selected' : ''}>${t(language)}</option>`).join('')}
         </select>
       </div>
-      <p class="voice-service-status" id="va-stt-status" role="status">Checking speech recognition…</p>
+      <p class="voice-service-status" id="va-stt-status" role="status">${t("Checking speech recognition…")}</p>
 
     </div>
     <div class="kaji-card">
-      <div class="kaji-card-title">Spoken feedback</div>
+      <div class="kaji-card-title">${t("Spoken feedback")}</div>
       <div class="voice-device-row">
-        <label for="va-speaker-select">Output device</label>
-        <select class="kaji-select" id="va-speaker-select" aria-label="Output device"><option value="">System default</option></select>
+        <label for="va-speaker-select">${t("Output device")}</label>
+        <select class="kaji-select" id="va-speaker-select" aria-label="${t("Output device")}"><option value="">${t("System default")}</option></select>
       </div>
       <div class="voice-device-row">
-        <label for="va-voice-select">ElevenLabs voice</label>
-        <select class="kaji-select" id="va-voice-select" aria-label="ElevenLabs voice" disabled><option>Loading voices…</option></select>
+        <label for="va-voice-select">${t("ElevenLabs voice")}</label>
+        <select class="kaji-select" id="va-voice-select" aria-label="${t("ElevenLabs voice")}" disabled><option>${t("Loading voices…")}</option></select>
       </div>
       <div class="voice-device-row">
-        <label for="va-voice-fb-toggle">Read replies aloud</label>
+        <label for="va-voice-fb-toggle">${t("Read replies aloud")}</label>
         <label class="toggle-switch"><input type="checkbox" id="va-voice-fb-toggle" ${settings.voice_feedback ? 'checked' : ''} /><span class="toggle-slider"></span></label>
       </div>
       <div class="voice-device-row voice-sensitivity-row">
-        <label for="va-vol-slider">Response volume</label>
+        <label for="va-vol-slider">${t("Response volume")}</label>
         <div class="kaji-slider-wrap"><input type="range" min="0" max="100" value="${settings.response_volume}" class="kaji-slider" id="va-vol-slider" /><span id="va-vol-value">${settings.response_volume}%</span></div>
       </div>
       <div class="voice-device-row">
-        <label for="va-sfx-toggle">Sound effects</label>
+        <label for="va-sfx-toggle">${t("Sound effects")}</label>
         <div class="voice-controls">
-          <button class="btn-secondary" id="va-test-cue" type="button"><i class="ri-play-line" aria-hidden="true"></i> Play send cue</button>
+          <button class="btn-secondary" id="va-test-cue" type="button"><i class="ri-play-line" aria-hidden="true"></i> ${t("Play send cue")}</button>
           <label class="toggle-switch"><input type="checkbox" id="va-sfx-toggle" ${settings.sound_effects ? 'checked' : ''} /><span class="toggle-slider"></span></label>
         </div>
       </div>
-      <p class="voice-service-status" id="va-tts-status" role="status">Checking spoken feedback…</p>
+      <p class="voice-service-status" id="va-tts-status" role="status">${t("Checking spoken feedback…")}</p>
     </div>`;
 
   const micSelect = container.querySelector<HTMLSelectElement>('#va-mic-select')!;
@@ -120,7 +122,7 @@ export function renderVoiceAudioPage(): HTMLElement {
     populateDevices(micSelect, devices, 'audioinput', settings.microphone);
     populateDevices(speakerSelect, devices, 'audiooutput', settings.speaker);
   }).catch(() => {
-    if (container.isConnected) { micStatus.hidden = false; micStatus.textContent = 'Could not list audio devices.'; }
+    if (container.isConnected) { micStatus.hidden = false; micStatus.textContent = t('Could not list audio devices.'); }
   });
 
   micSelect.onchange = () => { stopTest(); store.setDraftField('microphone', micSelect.value); };
@@ -142,7 +144,7 @@ export function renderVoiceAudioPage(): HTMLElement {
       await new Promise<void>(resolve => cue.addEventListener('ended', () => resolve(), { once: true }));
     } catch {
       micStatus.hidden = false;
-      micStatus.textContent = 'Could not play the send cue.';
+      micStatus.textContent = t('Could not play the send cue.');
     } finally {
       await context?.close().catch(() => {});
       cueButton.disabled = false;
@@ -175,7 +177,7 @@ export function renderVoiceAudioPage(): HTMLElement {
     stream = null;
     void audio?.close(); audio = null;
     bars.forEach((bar) => bar.classList.remove('active'));
-    testMicBtn.innerHTML = '<i class="ri-play-line" aria-hidden="true"></i> Test microphone';
+    testMicBtn.innerHTML = `<i class="ri-play-line" aria-hidden="true"></i> ${t("Test microphone")}`;
   };
   const observer = new MutationObserver(() => {
     if (!container.isConnected) { stopTest(); observer.disconnect(); window.removeEventListener('pagehide', stopTest); }
@@ -200,7 +202,7 @@ export function renderVoiceAudioPage(): HTMLElement {
       const analyser = audio.createAnalyser(); analyser.fftSize = 256;
       audio.createMediaStreamSource(stream).connect(analyser);
       const samples = new Float32Array(analyser.fftSize);
-      testMicBtn.innerHTML = '<i class="ri-stop-line" aria-hidden="true"></i> Stop test';
+      testMicBtn.innerHTML = `<i class="ri-stop-line" aria-hidden="true"></i> ${t('Stop test')}`;
       const measure = () => {
         analyser.getFloatTimeDomainData(samples);
         const rms = Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
@@ -211,7 +213,7 @@ export function renderVoiceAudioPage(): HTMLElement {
       measure();
     } catch (error) {
       stopTest(); micStatus.hidden = false;
-      micStatus.textContent = error instanceof Error && error.name === 'NotAllowedError' ? 'Microphone permission was denied.' : 'Microphone is unavailable.';
+      micStatus.textContent = error instanceof Error && error.name === 'NotAllowedError' ? t('Microphone permission was denied.') : t('Microphone is unavailable.');
     } finally { testMicBtn.disabled = false; }
   };
 
@@ -233,7 +235,7 @@ export function renderVoiceAudioPage(): HTMLElement {
     const selected = store.settings.speech_voice_id;
     const options = voices.map(voice => new Option(voiceLabel(voice.name), voice.id, false, voice.id === selected));
     if (!voices.some(voice => voice.id === selected)) {
-      const missing = new Option(voices.length ? 'Saved voice unavailable' : 'No voices available', selected, true, true);
+      const missing = new Option(t(voices.length ? 'Saved voice unavailable' : 'No voices available'), selected, true, true);
       missing.disabled = true;
       options.unshift(missing);
     }
@@ -243,10 +245,10 @@ export function renderVoiceAudioPage(): HTMLElement {
   };
   const showStatusError = () => {
     if (!active) return;
-    setServiceStatus(stt, 'speech recognition', undefined, true);
-    setServiceStatus(tts, 'spoken feedback', undefined, true);
+    setServiceStatus(stt, 'Speech recognition', undefined, true);
+    setServiceStatus(tts, 'Spoken feedback', undefined, true);
     if (!voiceCatalog) {
-      voiceSelect.replaceChildren(new Option('Voices unavailable'));
+      voiceSelect.replaceChildren(new Option(t('Voices unavailable')));
       voiceSelect.dispatchEvent(new Event('value-updated'));
     }
   };

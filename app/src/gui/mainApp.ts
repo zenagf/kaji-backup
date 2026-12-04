@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { createDitherAccents } from './components/DitherAccent';
 import { prepareControls } from './components/Controls';
 import { showAboutModal } from './components/Modal';
@@ -13,6 +14,7 @@ const ADAPTIVE_MESSAGES = [
   'Help you anytime.',
   "What's the mood?",
 ];
+let renderedLanguage = '';
 
 export async function initMainApp(): Promise<void> {
   const root = document.getElementById('app');
@@ -21,13 +23,15 @@ export async function initMainApp(): Promise<void> {
   await store.init();
 
   store.subscribe(() => {
-    updateDynamicElements();
+    if (renderedLanguage !== store.settings.language) renderMainApp();
+    else updateDynamicElements();
   });
 
   renderMainApp();
 }
 
 function renderMainApp(): void {
+  renderedLanguage = store.settings.language;
   const root = document.getElementById('app')!;
   root.innerHTML = '';
 
@@ -55,7 +59,7 @@ function renderMainApp(): void {
 
   const hour = new Date().getHours();
   const adaptiveIndex = Math.floor(hour / 5) % ADAPTIVE_MESSAGES.length;
-  const currentAdaptive = ADAPTIVE_MESSAGES[adaptiveIndex];
+  const currentAdaptive = t(ADAPTIVE_MESSAGES[adaptiveIndex]!);
 
   container.innerHTML = `
     <!-- Hero / Status Header -->
@@ -105,16 +109,16 @@ function renderMainApp(): void {
 
         <!-- Input Card -->
         <div class="kaji-card">
-          <div class="kaji-card-title">Input</div>
+          <div class="kaji-card-title">${t("Input")}</div>
           <div class="input-toggle-row">
             <div class="input-info">
               <div class="input-icon-box">
                 <i class="ri-mic-line"></i>
               </div>
-              <span class="input-label">Voice</span>
+              <span class="input-label">${t('Voice')}</span>
             </div>
             <label class="toggle-switch">
-              <input type="checkbox" aria-label="Voice" id="main-voice-toggle" ${status.voice_active ? 'checked' : ''} />
+              <input type="checkbox" aria-label="${t('Voice')}" id="main-voice-toggle" ${status.voice_active ? 'checked' : ''} />
               <span class="toggle-slider"></span>
             </label>
           </div>
@@ -124,10 +128,10 @@ function renderMainApp(): void {
               <div class="input-icon-box">
                 <i class="ri-cursor-line"></i>
               </div>
-              <span class="input-label">Head control</span>
+              <span class="input-label">${t("Head control")}</span>
             </div>
             <label class="toggle-switch">
-              <input type="checkbox" aria-label="Head control" id="main-head-toggle" ${status.head_control_active ? 'checked' : ''} />
+              <input type="checkbox" aria-label="${t("Head control")}" id="main-head-toggle" ${status.head_control_active ? 'checked' : ''} />
               <span class="toggle-slider"></span>
             </label>
           </div>
@@ -138,13 +142,13 @@ function renderMainApp(): void {
       <div class="main-col">
         <!-- Command bar position Card -->
         <div class="kaji-card">
-          <div class="kaji-card-title">Command bar position</div>
+          <div class="kaji-card-title">${t("Command bar position")}</div>
           <div class="position-options-list" id="pos-selector-list">
             <!-- Top island -->
             <button type="button" class="position-option ${settings.composer_position === 'top' ? 'active' : ''}" data-pos="top" aria-pressed="${settings.composer_position === 'top'}">
               <div class="position-left">
                 <i class="ri-layout-bottom-line position-icon icon-flip-180"></i>
-                <span class="position-name">Top island</span>
+                <span class="position-name">${t("Top island")}</span>
               </div>
               <div class="position-radio"></div>
             </button>
@@ -153,7 +157,7 @@ function renderMainApp(): void {
             <button type="button" class="position-option ${settings.composer_position === 'floating' ? 'active' : ''}" data-pos="floating" aria-pressed="${settings.composer_position === 'floating'}">
               <div class="position-left">
                 <i class="ri-window-line position-icon"></i>
-                <span class="position-name">Floating window</span>
+                <span class="position-name">${t("Floating window")}</span>
               </div>
               <div class="position-radio"></div>
             </button>
@@ -162,7 +166,7 @@ function renderMainApp(): void {
             <button type="button" class="position-option ${settings.composer_position === 'taskbar' ? 'active' : ''}" data-pos="taskbar" aria-pressed="${settings.composer_position === 'taskbar'}">
               <div class="position-left">
                 <i class="ri-layout-bottom-line position-icon"></i>
-                <span class="position-name">Taskbar dock</span>
+                <span class="position-name">${t("Taskbar dock")}</span>
               </div>
               <div class="position-radio"></div>
             </button>
@@ -172,14 +176,14 @@ function renderMainApp(): void {
         <!-- Safety Card -->
         <div class="kaji-card">
           <div class="safety-header-row">
-            <div class="kaji-card-title" style="margin-bottom: 0;">Safety</div>
+            <div class="kaji-card-title" style="margin-bottom: 0;">${t("Safety")}</div>
           </div>
 
           <button class="btn-pause-actions ${status.is_paused ? 'paused' : ''}" id="main-pause-btn">
             <span class="pause-icon-circle">
               <i class="${status.is_paused ? 'ri-play-circle-line' : 'ri-pause-circle-fill'}"></i>
             </span>
-            <span id="pause-btn-text">${status.is_paused ? 'Resume all actions' : 'Pause all actions'}</span>
+            <span id="pause-btn-text">${status.is_paused ? t('Resume all actions') : t('Pause all actions')}</span>
           </button>
         </div>
       </div>
@@ -196,25 +200,25 @@ function renderMainApp(): void {
 
       <button class="footer-btn" id="footer-settings-btn">
         <i class="ri-settings-3-line"></i>
-        <span>Settings</span>
+        <span>${t("Settings")}</span>
       </button>
 
       <span class="footer-separator">|</span>
 
       <button class="footer-btn" id="footer-about-btn">
         <i class="ri-information-line"></i>
-        <span>About</span>
+        <span>${t("About")}</span>
       </button>
 
       <span class="footer-separator">|</span>
 
       <button class="footer-btn" id="footer-appearance-btn">
         <i class="ri-sun-line"></i>
-        <span>Appearance</span>
+        <span>${t("Appearance")}</span>
       </button>
       <button class="footer-btn history-btn" id="footer-history-btn" type="button">
         <i class="ri-history-line" aria-hidden="true"></i>
-        <span>History</span>
+        <span>${t("History")}</span>
       </button>
     </footer>
   `;
@@ -313,7 +317,12 @@ function updateDynamicElements(): void {
   const status = store.status;
 
   const chip = document.getElementById('hero-status-chip');
-  if (chip) { chip.textContent = getStatusLabel(status); chip.setAttribute('title', status.reason || getStatusLabel(status)); }
+  if (chip) {
+    const label = getStatusLabel(status);
+    if (chip.textContent !== label) chip.textContent = label;
+    const reason = status.reason || label;
+    if (chip.title !== reason) chip.title = reason;
+  }
 
   document.querySelectorAll<HTMLElement>('.mode-card-option').forEach((card) => {
     card.classList.toggle('active', card.dataset.mode === status.mode);
@@ -333,7 +342,7 @@ function updateDynamicElements(): void {
   if (pauseBtn && pauseText) {
     pauseBtn.className = `btn-pause-actions ${status.is_paused ? 'paused' : ''}`;
     pauseBtn.querySelector('.pause-icon-circle')!.innerHTML = `<i aria-hidden="true" class="${status.is_paused ? 'ri-play-circle-line' : 'ri-pause-circle-fill'}"></i>`;
-    pauseText.textContent = status.is_paused ? 'Resume all actions' : 'Pause all actions';
+    pauseText.textContent = status.is_paused ? t('Resume all actions') : t('Pause all actions');
   }
 
 }

@@ -4,19 +4,19 @@ export interface DeviceBinding {
   idFromName(name: string): unknown;
   get(id: unknown): { fetch(url: string, init?: RequestInit): Promise<Response> };
 }
-type Device = { revoked: boolean; day: number; counts: Record<string, number> };
+type Device = { revoked: boolean; day: number; counts: Record<string, number>; chatResetDay?: number };
 const limits: Record<string, number> = { chat: 100, stt: 200, tts: 100, titles: 100 };
 const json = (status: number) => Response.json({ ok: status === 200 }, { status });
 
 // Only hashes and counters are stored. The owner credential and global budgets stay separate.
 export class DeviceRegistry {
-  constructor(private readonly state: { storage: Storage }) {}
+  constructor(private readonly state: { storage: Storage }, private readonly env?: { DEVICE_CHAT_RESET?: string }) {}
   async fetch(request: Request): Promise<Response> {
     if (request.method !== 'POST') return json(405);
     const path = new URL(request.url).pathname;
     const body = await request.json() as { digest?: string; ip?: string; scope?: string };
     if (!/^[a-f0-9]{64}$/.test(body.digest ?? '')) return json(400);
-    const digest = body.digest!, day = Math.floor(Date.now() / 86400000);
+    const digest = body.digest!, now = Date.now(), day = Math.floor(now / 86400000);
     return this.state.storage.transaction(async storage => {
       const key = `device:${digest}`;
       const device = await storage.get<Device>(key);
@@ -39,9 +39,12 @@ export class DeviceRegistry {
       if (scope === 'session' || scope === 'capabilities') return json(200);
       if (!(scope in limits)) return json(400);
       const counts = device.day === day ? device.counts : {};
+      const reset = scope === 'chat' && device.chatResetDay !== day
+        && this.env?.DEVICE_CHAT_RESET === `${new Date(now).toISOString().slice(0, 10)}:${digest}`;
+      if (reset) counts.chat = 0;
       if ((counts[scope] ?? 0) >= limits[scope]!) return json(429);
       counts[scope] = (counts[scope] ?? 0) + 1;
-      await storage.put(key, { ...device, day, counts });
+      await storage.put(key, { ...device, day, counts, ...(reset ? { chatResetDay: day } : {}) });
       return json(200);
     });
   }

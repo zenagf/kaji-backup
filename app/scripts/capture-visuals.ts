@@ -101,12 +101,7 @@ try {
   }
   await settings.setViewportSize({ width: 1100, height: 760 });
   await settings.getByRole('button', { name: 'AI & Models', exact: true }).click();
-  assert.deepEqual(await settings.locator('#ai-model-select option').evaluateAll((options: HTMLOptionElement[]) => options.map((option: HTMLOptionElement) => (option as HTMLOptionElement).value)), ['Kaji Pro', 'Kaji Flash']);
-  await choose(settings, 'ai-model-select', 'Kaji Flash');
-  await settings.getByRole('button', { name: 'Save changes', exact: true }).click();
-  await settings.reload();
-  await settings.getByRole('button', { name: 'AI & Models', exact: true }).click();
-  await expect(settings.locator('#ai-model-select')).toHaveValue('Kaji Flash');
+  await expect(settings.getByText('DeepSeek V4.1 Flash', { exact: true }).first()).toBeVisible();
   await settings.getByRole('button', { name: 'Permissions & Safety', exact: true }).click();
   const slider = settings.locator('#ps-autonomy-slider');
   const initial = await slider.boundingBox();

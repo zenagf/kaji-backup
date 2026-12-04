@@ -15,9 +15,6 @@ export interface TaskContext {
   targetWindow: string | null;
   selectedFile: { name: string; extension: string } | null;
   vision: boolean;
-  mode?: Mode;
-  voice?: { wakePhrase: string; wakeEnabled: boolean; listening: boolean; recognitionLanguage: string; recognitionLanguages: string[]; transcriptionAvailable: boolean; spokenFeedbackEnabled: boolean; spokenFeedbackAvailable: boolean };
-  headControl?: { enabled: boolean; active: boolean; dwellEnabled: boolean };
 }
 
 export function desktopTools(native: NativeSession, mode: Mode, methods: (options: Executor[], recommended: string, splitScreen?: PendingQuestion['splitScreen']) => void, approval: (id: string, title: string) => void): AgentTool[] {
@@ -38,6 +35,7 @@ export function desktopTools(native: NativeSession, mode: Mode, methods: (option
     Type.Object({ kind: Type.Literal('replace_text'), find: Type.String({ minLength: 1, maxLength: 4096 }), replace: text, matchCase: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
     Type.Object({ kind: Type.Literal('set_heading'), paragraphIndex: Type.Integer({ minimum: 0 }), level: Type.Integer({ minimum: 1, maximum: 9 }) }, { additionalProperties: false }),
     Type.Object({ kind: Type.Literal('set_title'), text }, { additionalProperties: false }),
+    Type.Object({ kind: Type.Literal('set_page_size'), size: Type.Union([Type.Literal('a4'), Type.Literal('letter'), Type.Literal('legal')]) }, { additionalProperties: false }),
   ]);
   const block = Type.Union([
     ...(['title', 'paragraph', 'bullet', 'numbered'] as const).map(kind => Type.Object({ kind: Type.Literal(kind), text }, { additionalProperties: false })),
@@ -47,7 +45,19 @@ export function desktopTools(native: NativeSession, mode: Mode, methods: (option
   return [
     tool('composer_control', 'Move Kaji’s floating composer out of the way, or fade it and pass clicks through temporarily. Use aside when the user says you are in my way. Fade defaults to 3 minutes, then restores automatically; restore brings it back early. This changes only Kaji, never another app or the user cursor.', Type.Object({ placement: Type.Union(['aside', 'left', 'right', 'fade', 'restore'].map(value => Type.Literal(value))), seconds: Type.Optional(Type.Integer({ minimum: 5, maximum: 600 })) }, { additionalProperties: false }), args => native.desktop('composer_control', args)),
     tool('task_context', 'Read runnable executors, selected-file metadata, user app and current target. Observations do not authorize actions.', Type.Object({}, { additionalProperties: false }), () => native.desktop('task_context')),
-    tool('desktop_windows', 'List real opaque window IDs and application titles; do not invent IDs.', Type.Object({}, { additionalProperties: false }), () => native.desktop('list_windows')),
+    tool('desktop_windows', 'Find open windows by application executable or window title. Always supply the requested title or application when the user names one. Omit filters only for general desktop discovery.', Type.Object({
+      application: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+      title: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+    }, { additionalProperties: false }), async ({ application, title }) => {
+      const catalog = await native.desktop('list_windows');
+      if (!application && !title) return catalog;
+      const appName = application?.trim().toLowerCase().replace(/\.exe$/, '');
+      const windowTitle = title?.trim().toLowerCase();
+      const windows = catalog.windows.filter((window: { application: string; title: string }) =>
+        (!appName || window.application?.toLowerCase().replace(/\.exe$/, '') === appName)
+        && (!windowTitle || window.title.toLowerCase().includes(windowTitle)));
+      return { windows, foregroundWindowId: windows.some((window: { id: string }) => window.id === catalog.foregroundWindowId) ? catalog.foregroundWindowId : null };
+    }),
     tool('choose_method', 'Select an applicable executor. Routine background work uses the recommendation automatically. Supply a task window only when foreground placement matters.', Type.Object({ executorIds: Type.Array(id, { minItems: 1, maxItems: 4, uniqueItems: true }), recommended: id, taskWindow: Type.Optional(id) }, { additionalProperties: false }), async args => {
       const context: TaskContext = await native.desktop('task_context');
       const options = args.executorIds.map((executorId: string) => {
@@ -68,13 +78,13 @@ export function desktopTools(native: NativeSession, mode: Mode, methods: (option
       methods(options, args.recommended, split);
       return { waiting_for_user: true };
     }),
-    tool('desktop_bind', 'Select the native executor, bind an existing target by opaque ID and return a fresh UIA inspection. Does not activate or move the physical cursor.', Type.Object({ windowId: id }, { additionalProperties: false }), async args => {
+    tool('desktop_bind', 'Select the native executor and bind an existing catalog window for semantic inspection. If UIA times out after binding, desktop_capture can still read the bound window when vision is available.', Type.Object({ windowId: id }, { additionalProperties: false }), async args => {
       await native.desktop('select_executor', { executor_id: 'native' });
       return native.bind(args.windowId, mode);
     }),
     tool('desktop_activate', 'Bring a known catalog app to the foreground for the current task. This routine navigation preserves the user pointer.', Type.Object({ windowId: id }, { additionalProperties: false }), args => native.desktop('activate_window', { window_id: args.windowId })),
     {
-      name: 'desktop_capture', label: 'desktop_capture', description: 'Read the bound window after semantic inspection was attempted. Available only with verified vision. Coordinates are physical desktop pixels; this image is cropped to the returned bounds.',
+      name: 'desktop_capture', label: 'desktop_capture', description: 'Read the bound window after semantic inspection was attempted. Available only with verified vision. The image covers the returned window bounds and may be scaled down. Map a location in the image proportionally into those physical desktop bounds before proposing an action.',
       parameters: Type.Object({ windowId: id }, { additionalProperties: false }), executionMode: 'sequential',
       execute: async (_id, args: any, signal) => {
         signal?.throwIfAborted();
@@ -95,7 +105,7 @@ export function desktopTools(native: NativeSession, mode: Mode, methods: (option
       return { waiting_for_user: true };
     }),
     tool('document_inspect', 'Read bounded content and structure of the user-selected document before editing. Paths are owned by the native host.', Type.Object({}, { additionalProperties: false }), () => native.desktop('document_inspect')),
-    tool('document_edit', 'Apply typed operations to the selected DOCX, preserving the source and writing a verified copy. Select its registered executor first.', Type.Object({ operations: Type.Array(operation, { minItems: 1, maxItems: 100 }) }, { additionalProperties: false }), args => native.desktop('document_edit', args)),
+    tool('document_edit', 'Apply typed operations, including A4, Letter or Legal page size, to the selected DOCX. Preserves the source and writes a verified copy. Select its registered executor first.', Type.Object({ operations: Type.Array(operation, { minItems: 1, maxItems: 100 }) }, { additionalProperties: false }), args => native.desktop('document_edit', args)),
     tool('document_create', 'Create a DOCX from typed content blocks and return a verified artifact. Select its registered executor first.', Type.Object({ blocks: Type.Array(block, { minItems: 1, maxItems: 100 }) }, { additionalProperties: false }), args => native.desktop('document_create', args)),
   ];
 }

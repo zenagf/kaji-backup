@@ -21,7 +21,7 @@ use windows::Win32::{
     },
     Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
     UI::WindowsAndMessaging::{
-        EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
+        EnumWindows, GWL_EXSTYLE, GW_ENABLEDPOPUP, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
         GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic,
         IsWindow, IsWindowVisible, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
         SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindowAsync, WINDOWPLACEMENT,
@@ -285,6 +285,15 @@ impl DesktopManager {
     pub fn bind_window(&self, id: &str) -> Result<WindowEntry> {
         let window = self.resolve(id)?;
         if self.identity_is_current(&window.identity) {
+            let hwnd = HWND(window.identity.hwnd as _);
+            if !unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd) }.as_bool()
+                && let Ok(popup) = unsafe { GetWindow(hwnd, GW_ENABLEDPOPUP) }
+                && popup != hwnd
+                && native::window_pid(popup.0 as isize) == window.identity.pid
+                && let Ok(entry) = self.window_by_handle(popup.0 as isize)
+            {
+                return Ok(entry);
+            }
             Ok(window.entry)
         } else {
             Err("window identity expired; refresh the application catalog".into())
@@ -609,6 +618,43 @@ fn encode_png_rgba(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>> {
     Ok(output)
 }
 
+pub fn vision_preview(png: &[u8], limit: usize) -> Result<Vec<u8>> {
+    if png.len() <= limit {
+        return Ok(png.to_vec());
+    }
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .map_err(|e| format!("capture preview header: {e}"))?;
+    let mut pixels = vec![
+        0;
+        decoder
+            .output_buffer_size()
+            .ok_or("capture preview is too large")?
+    ];
+    let info = decoder
+        .next_frame(&mut pixels)
+        .map_err(|e| format!("capture preview pixels: {e}"))?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return Err("capture preview requires an 8-bit RGBA image".into());
+    }
+    for factor in [2, 3, 4, 6, 8, 16] {
+        let width = info.width.div_ceil(factor);
+        let height = info.height.div_ceil(factor);
+        let mut sampled = Vec::with_capacity(width as usize * height as usize * 4);
+        for y in (0..info.height).step_by(factor as usize) {
+            for x in (0..info.width).step_by(factor as usize) {
+                let start = (y as usize * info.width as usize + x as usize) * 4;
+                sampled.extend_from_slice(&pixels[start..start + 4]);
+            }
+        }
+        let preview = encode_png_rgba(width, height, &sampled)?;
+        if preview.len() <= limit {
+            return Ok(preview);
+        }
+    }
+    Err("window capture exceeds the vision image limit".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -813,4 +859,26 @@ mod tests {
         assert_eq!((info.width, info.height), (1, 1));
         assert_eq!(&output[..4], &[255, 0, 0, 255]);
     }
+}
+#[test]
+fn vision_preview_preserves_small_captures_and_bounds_large_ones() {
+    let mut state = 27u32;
+    let pixels: Vec<u8> = (0..1024 * 768 * 4)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        })
+        .collect();
+    let png = encode_png_rgba(1024, 768, &pixels).unwrap();
+    let limit = 384 * 1024;
+    assert!(png.len() > limit);
+    let preview = vision_preview(&png, limit).unwrap();
+    assert!(preview.len() < limit);
+    let reader = png::Decoder::new(std::io::Cursor::new(&preview))
+        .read_info()
+        .unwrap();
+    assert!(reader.info().width < 1024);
+    assert_eq!(vision_preview(&preview, limit).unwrap(), preview);
 }

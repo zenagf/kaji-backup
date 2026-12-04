@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { store } from '../store';
 
 export function renderPermissionsSafetyPage(): HTMLElement {
@@ -7,26 +8,26 @@ export function renderPermissionsSafetyPage(): HTMLElement {
   container.innerHTML = `
     <div class="settings-page-header">
       <div class="header-icon-box"><i class="ri-shield-line" aria-hidden="true"></i></div>
-      <div class="header-text-group"><h2 class="header-title">Permissions & Safety</h2></div>
+      <div class="header-text-group"><h2 class="header-title">${t("Permissions & Safety")}</h2></div>
     </div>
     <div class="kaji-card">
-      <div class="kaji-card-title">Access permissions</div>
+      <div class="kaji-card-title">${t("Access permissions")}</div>
       <div class="settings-row">
-        <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-tv-line" aria-hidden="true"></i></div><div class="settings-row-text"><div class="settings-row-label">Screen access</div></div></div>
+        <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-tv-line" aria-hidden="true"></i></div><div class="settings-row-text"><div class="settings-row-label">${t("Screen access")}</div></div></div>
         <label class="toggle-switch"><input type="checkbox" id="ps-screen-toggle" ${settings.permission_screen ? 'checked' : ''} /><span class="toggle-slider"></span></label>
       </div>
       <div class="settings-row">
-        <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-cursor-line" aria-hidden="true"></i></div><div class="settings-row-text"><div class="settings-row-label">Control mouse & keyboard</div></div></div>
+        <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-cursor-line" aria-hidden="true"></i></div><div class="settings-row-text"><div class="settings-row-label">${t("Control mouse & keyboard")}</div></div></div>
         <label class="toggle-switch"><input type="checkbox" id="ps-input-toggle" ${settings.permission_input ? 'checked' : ''} /><span class="toggle-slider"></span></label>
       </div>
       <div class="settings-row">
-        <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-window-line" aria-hidden="true"></i></div><div class="settings-row-text"><div class="settings-row-label">App integration</div></div></div>
+        <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-window-line" aria-hidden="true"></i></div><div class="settings-row-text"><div class="settings-row-label">${t("App integration")}</div></div></div>
         <label class="toggle-switch"><input type="checkbox" id="ps-apps-toggle" ${settings.permission_apps ? 'checked' : ''} /><span class="toggle-slider"></span></label>
       </div>
     </div>
     <div class="kaji-card">
       <div class="settings-row">
-        <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-stop-circle-line" aria-hidden="true"></i></div><div class="settings-row-text"><div class="settings-row-label">Emergency stop</div><p class="settings-row-desc">Escape stops the current task and head control.</p></div></div>
+        <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-stop-circle-line" aria-hidden="true"></i></div><div class="settings-row-text"><div class="settings-row-label">${t("Emergency stop")}</div><p class="settings-row-desc">${t("Escape stops the current task and head control.")}</p></div></div>
         <div class="settings-row-actions"><div class="keycap-badge"><span class="keycap-item">Escape</span></div></div>
       </div>
     </div>`;

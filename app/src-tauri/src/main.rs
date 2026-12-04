@@ -1,13 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod shortcuts;
-
 use kaji_engine::{
     control::Frame,
     engine::{Engine, Session},
+    gateway_client,
     gui::{AppSettings, EngineGuiStatus, GuiManager},
     history::{ConversationRecord, ConversationSummary, HistoryStore, Retention},
-    native::InputHost,
+    native::{self, InputHost},
     runtime::{RuntimeAction, RuntimeManager, RuntimeSnapshot},
     sensor::SensorSession,
     uia::Inspector,
@@ -22,13 +21,15 @@ use tauri::{
     webview::{PermissionKind, PermissionResponse},
 };
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, LPARAM},
     Graphics::Gdi::{CombineRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn},
     UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+        EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowTextW, IsIconic,
+        IsWindowVisible, MB_ICONERROR, MessageBoxW, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
+        SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WS_CAPTION, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
+        WS_THICKFRAME,
     },
 };
 
@@ -39,6 +40,49 @@ struct SensorState {
     target: Option<isize>,
 }
 const SHARED_BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
+const LOGIN_PAGE: &str = "/login.html";
+
+fn show_existing_kaji() -> bool {
+    struct Search {
+        executable: PathBuf,
+        found: bool,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, parameter: LPARAM) -> windows::core::BOOL {
+        let search = unsafe { &mut *(parameter.0 as *mut Search) };
+        let mut title = [0; 8];
+        let length = unsafe { GetWindowTextW(hwnd, &mut title) };
+        if !title[..length.max(0) as usize]
+            .iter()
+            .copied()
+            .eq("Kaji".encode_utf16())
+            || !native::process_path(native::window_pid(hwnd.0 as isize))
+                .is_ok_and(|path| std::path::Path::new(&path) == search.executable)
+        {
+            return true.into();
+        }
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            } else if !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindowAsync(hwnd, SW_SHOW);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+        search.found = true;
+        false.into()
+    }
+    let Ok(executable) = std::env::current_exe() else {
+        return false;
+    };
+    let mut search = Search {
+        executable,
+        found: false,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
+}
 #[tauri::command]
 fn sensor_ready(state: State<'_, SensorState>, warmup_ms: f64) -> Result<Session, String> {
     if !warmup_ms.is_finite() || !(0. ..=15000.).contains(&warmup_ms) {
@@ -293,9 +337,6 @@ fn gui_save_settings(
     let previous = state.get_settings()?;
     state.save_settings(settings.clone())?;
     runtime.update_history_settings(&settings)?;
-    if let Some(shortcuts) = app.try_state::<shortcuts::Shortcuts>() {
-        shortcuts.configure(settings.clone())?;
-    }
     if previous.voice_activation != settings.voice_activation {
         runtime.dispatch(RuntimeAction::Listen {
             enabled: settings.voice_activation,
@@ -309,13 +350,6 @@ fn gui_save_settings(
 #[tauri::command]
 fn gui_get_engine_status(state: State<'_, Arc<GuiManager>>) -> Result<EngineGuiStatus, String> {
     state.get_status()
-}
-
-#[tauri::command]
-fn gui_shortcut_status(app: tauri::AppHandle) -> Result<Vec<shortcuts::ShortcutStatus>, String> {
-    app.try_state::<shortcuts::Shortcuts>()
-        .ok_or("Keyboard shortcuts are unavailable.")?
-        .status()
 }
 
 #[tauri::command]
@@ -339,8 +373,13 @@ fn gui_pause_all(state: State<'_, Arc<GuiManager>>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn gui_emergency_stop(runtime: State<'_, Arc<RuntimeManager>>) -> Result<(), String> {
-    runtime.emergency_stop()
+fn gui_emergency_stop(
+    state: State<'_, Arc<GuiManager>>,
+    runtime: State<'_, Arc<RuntimeManager>>,
+) -> Result<(), String> {
+    state.emergency_stop()?;
+    let _ = runtime.dispatch(RuntimeAction::Stop { task_id: None });
+    Ok(())
 }
 
 #[tauri::command]
@@ -364,6 +403,31 @@ fn gui_get_runtime(
         "main" | "audio" | "overlay" => project_runtime_snapshot(webview.label(), state.snapshot()),
         _ => Err("runtime state is unavailable to this window".into()),
     }
+}
+
+#[tauri::command]
+async fn gui_demo_login(
+    webview: tauri::WebviewWindow,
+    gui: State<'_, Arc<GuiManager>>,
+    runtime: State<'_, Arc<RuntimeManager>>,
+    demo: State<'_, DemoShortcuts>,
+) -> Result<(), String> {
+    let url = webview.url().map_err(|error| error.to_string())?;
+    if webview.label() != "main" || url.path() != LOGIN_PAGE {
+        return Err("Open the demo sign-in screen first.".into());
+    }
+    tauri::async_runtime::spawn_blocking(gateway_client::sign_in_demo)
+        .await
+        .map_err(|_| "Demo login is unavailable")??;
+    if demo.0 || gui.get_settings()?.startup_open == "composer" {
+        show_composer(&webview, &gui)?;
+    } else {
+        webview
+            .navigate(url.join("index.html").map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+    }
+    runtime.start_saved_wake(true);
+    Ok(())
 }
 
 #[tauri::command]
@@ -403,6 +467,7 @@ fn project_runtime_snapshot(
         "main" => Ok(snapshot),
         "audio" => Ok(kaji_engine::runtime::audio_snapshot(snapshot)),
         "overlay" => {
+            snapshot.attachments.clear();
             snapshot.active_conversation_id = None;
             snapshot.task = None;
             snapshot.question = None;
@@ -707,6 +772,32 @@ fn is_local_app_url(url: &tauri::Url) -> bool {
     url.scheme() == "tauri" || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"))
 }
 
+fn show_composer(window: &tauri::WebviewWindow, gui: &GuiManager) -> Result<(), String> {
+    let url = window.url().map_err(|e| e.to_string())?;
+    if !url.path().ends_with("composer.html") || window.is_resizable().unwrap_or(true) {
+        let settings = gui.get_settings()?;
+        let scale = f64::from(settings.composer_size) / 100.0;
+        configure_gui_view(
+            window,
+            "composer",
+            &settings,
+            Some(472.0 * scale),
+            Some(92.0 * scale),
+        )?;
+        window
+            .navigate(url.join("composer.html").map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    }
+    kaji_engine::composer::restore(window)?;
+    if window.is_minimized().unwrap_or(false) {
+        window.unminimize().map_err(|e| e.to_string())?;
+    }
+    if !window.is_visible().unwrap_or(false) {
+        window.show().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn configure_overlay_host(window: &tauri::WebviewWindow) -> Result<(), String> {
     window
         .set_ignore_cursor_events(true)
@@ -727,7 +818,7 @@ fn configure_overlay_host(window: &tauri::WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 fn gui_open_github() -> Result<(), String> {
     std::process::Command::new("explorer.exe")
-        .arg("https://github.com/justhenix/kaji")
+        .arg("https://github.com/zenagf/kaji-backup")
         .spawn()
         .map(|_| ())
         .map_err(|error| error.to_string())
@@ -782,6 +873,8 @@ fn create_runtime_manager(
     )
 }
 
+struct DemoShortcuts(bool);
+
 fn main() {
     if kaji_engine::helper_entry() {
         return;
@@ -789,11 +882,12 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--help") {
         println!(
-            "kaji [--camera] [--enable-input] [--seconds 120] [--hwnd N] [--stdio]\nDesktop GUI application for Kaji. Use --camera to opt into standalone camera sensor harness."
+            "kaji [--demo] [--camera] [--enable-input] [--seconds 120] [--hwnd N] [--stdio]\nUse --demo to enable the Guide, Assist, and Agent demo shortcuts."
         );
         return;
     }
     let camera = args.iter().any(|a| a == "--camera");
+    let demo = args.iter().any(|a| a == "--demo");
     let target = args
         .iter()
         .position(|a| a == "--hwnd")
@@ -814,7 +908,27 @@ fn main() {
     let engine = match InputHost::new(input_permission).and_then(Engine::with_input_host) {
         Ok(e) => Arc::new(e),
         Err(e) => {
+            if !camera
+                && e == "another Kaji process already owns native input"
+                && show_existing_kaji()
+            {
+                return;
+            }
             eprintln!("{e}");
+            if !camera {
+                let message: Vec<u16> = format!("Could not start Kaji.\n\n{e}")
+                    .encode_utf16()
+                    .chain([0])
+                    .collect();
+                unsafe {
+                    MessageBoxW(
+                        None,
+                        windows::core::PCWSTR(message.as_ptr()),
+                        windows::core::w!("Kaji"),
+                        MB_ICONERROR,
+                    );
+                }
+            }
             std::process::exit(1);
         }
     };
@@ -845,8 +959,6 @@ fn main() {
         };
     let shutdown_runtime = runtime_mgr.clone();
     let runtime = tauri::Builder::default()
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(Arc::new(kaji_engine::updates::UpdateManager::default()))
         .manage(SensorState {
             engine: engine.clone(),
             session: sensor_session.clone(),
@@ -855,17 +967,14 @@ fn main() {
         })
         .manage(gui_mgr.clone())
         .manage(runtime_mgr.clone())
+        .manage(DemoShortcuts(demo))
         .invoke_handler(tauri::generate_handler![
-            kaji_engine::updates::gui_update_status,
-            kaji_engine::updates::gui_update_check,
-            kaji_engine::updates::gui_update_install,
             sensor_ready,
             sensor_frame,
             sensor_fault,
             gui_get_settings,
             gui_save_settings,
             gui_get_engine_status,
-            gui_shortcut_status,
             gui_set_mode,
             gui_toggle_head_control,
             gui_toggle_voice,
@@ -873,6 +982,7 @@ fn main() {
             gui_emergency_stop,
             gui_dispatch,
             gui_get_runtime,
+            gui_demo_login,
             gui_history_list,
             gui_history_get,
             gui_set_view,
@@ -883,12 +993,6 @@ fn main() {
         ])
         .setup(move |app| {
             runtime_mgr.attach_app(app.handle().clone());
-            if !camera {
-                let _ = runtime_mgr.dispatch(RuntimeAction::ServicesRefresh);
-            }
-            if !camera && gui_mgr.get_settings()?.check_updates {
-                kaji_engine::updates::start(app.handle().clone());
-            }
             if camera {
                 // Standalone sensor view for camera harness / diagnostic testing
                 WebviewWindowBuilder::new(
@@ -970,12 +1074,15 @@ fn main() {
             } else {
                 // Desktop GUI and background sensor
                 let settings = gui_mgr.get_settings()?;
-                let composer = settings.startup_open == "composer";
+                let login = !gateway_client::has_saved_login();
+                let composer = !login && (demo || settings.startup_open == "composer");
                 let window = WebviewWindowBuilder::new(
                     app,
                     "main",
                     WebviewUrl::App(
-                        if composer {
+                        if login {
+                            "login.html"
+                        } else if composer {
                             "composer.html"
                         } else {
                             "index.html"
@@ -1014,46 +1121,22 @@ fn main() {
                     }
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
-                        if !close_window.is_resizable().unwrap_or(false) {
+                        if !close_window.is_resizable().unwrap_or(false)
+                            || close_window.url().is_ok_and(|url| url.path() == LOGIN_PAGE)
+                        {
                             close_window.app_handle().exit(0);
                             return;
                         }
                         let window = close_window.clone();
                         let gui = close_gui.clone();
                         tauri::async_runtime::spawn(async move {
-                            let restore = || -> Result<(), String> {
-                                let settings = gui.get_settings()?;
-                                let scale = f64::from(settings.composer_size) / 100.0;
-                                let url = window
-                                    .url()
-                                    .map_err(|e| e.to_string())?
-                                    .join("composer.html")
-                                    .map_err(|e| e.to_string())?;
-                                configure_gui_view(
-                                    &window,
-                                    "composer",
-                                    &settings,
-                                    Some(472.0 * scale),
-                                    Some(92.0 * scale),
-                                )?;
-                                window.navigate(url).map_err(|e| e.to_string())?;
-                                window.unminimize().map_err(|e| e.to_string())?;
-                                window.show().map_err(|e| e.to_string())
-                            };
-                            if let Err(error) = restore() {
+                            if let Err(error) = show_composer(&window, &gui) {
                                 eprintln!("Couldn’t return to composer: {error}");
                             }
                         });
                     }
                 });
-                if composer {
-                    // Showing an idle composer must preserve the user's active application.
-                    unsafe {
-                        let _ = ShowWindow(HWND(window.hwnd()?.0), SW_SHOWNOACTIVATE);
-                    }
-                } else {
-                    window.show()?;
-                }
+                window.show()?;
 
                 // Background sensor window for head-control capability
                 let _ =
@@ -1108,26 +1191,37 @@ fn main() {
                 .on_navigation(is_local_app_url)
                 .build()?;
                 configure_overlay_host(&overlay)?;
-                app.manage(shortcuts::Shortcuts::start(
-                    app.handle().clone(),
-                    gui_mgr.clone(),
-                    runtime_mgr.clone(),
-                )?);
                 runtime_mgr.start_overlay_follow();
+                if demo {
+                    let gui = gui_mgr.clone();
+                    if let Err(error) = runtime_mgr.start_demo_shortcuts(move || {
+                        if window.url().is_ok_and(|url| url.path() == LOGIN_PAGE) {
+                            return Err("Masuk Demo untuk melanjutkan.".into());
+                        }
+                        show_composer(&window, &gui)
+                    }) {
+                        eprintln!("Kaji demo shortcuts: {error}");
+                        std::thread::spawn(move || unsafe {
+                            MessageBoxW(
+                                None,
+                                &windows::core::HSTRING::from(error),
+                                windows::core::w!("Kaji Demo"),
+                                MB_ICONERROR,
+                            );
+                        });
+                    }
+                }
             }
             Ok(())
         })
         .build(tauri::generate_context!());
     match runtime {
-        Ok(app) => app.run(move |app, event| {
+        Ok(app) => app.run(move |_app, event| {
             if matches!(
                 event,
                 tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
             ) {
                 shutdown_runtime.shutdown();
-                if let Some(shortcuts) = app.try_state::<shortcuts::Shortcuts>() {
-                    shortcuts.shutdown();
-                }
                 let _ = engine.stop("Tauri host exit");
             }
         }),

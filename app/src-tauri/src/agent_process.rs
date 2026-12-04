@@ -24,6 +24,8 @@ pub enum DesktopHostInput {
         task_id: String,
         conversation_id: String,
         text: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        history: Vec<crate::history::DialogueMessage>,
         mode: crate::assist::Mode,
         model: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,6 +106,7 @@ pub struct AgentProcess {
     input: Mutex<BufWriter<ChildStdin>>,
     child: Mutex<Child>,
     reader: Mutex<Option<JoinHandle<()>>>,
+    active_task: Arc<Mutex<Option<String>>>,
 }
 
 impl AgentProcess {
@@ -137,6 +140,8 @@ impl AgentProcess {
             .take()
             .ok_or("managed Kaji agent stdout is unavailable")?;
         let callback = Arc::new(on_output);
+        let active_task = Arc::new(Mutex::new(None::<String>));
+        let task_on_exit = active_task.clone();
         let reader = thread::Builder::new()
             .name("kaji-agent-output".into())
             .spawn(move || {
@@ -169,12 +174,20 @@ impl AgentProcess {
                         }
                     }
                 }
+                let task_id = task_on_exit.lock().ok().and_then(|task| task.clone());
+                if task_id.is_some() {
+                    callback(DesktopHostOutput::Error {
+                        task_id,
+                        message: "The desktop agent disconnected. Check the app, then submit your request again.".into(),
+                    });
+                }
             })
             .map_err(|e| format!("managed Kaji agent reader failed: {e}"))?;
         Ok(Arc::new(Self {
             input: Mutex::new(BufWriter::new(stdin)),
             child: Mutex::new(child),
             reader: Mutex::new(Some(reader)),
+            active_task,
         }))
     }
 
@@ -187,11 +200,27 @@ impl AgentProcess {
             .input
             .lock()
             .map_err(|_| "desktop host stdin lock poisoned")?;
+        if let DesktopHostInput::Start { task_id, .. } = input {
+            *self
+                .active_task
+                .lock()
+                .map_err(|_| "desktop host task lock poisoned")? = Some(task_id.clone());
+        }
         output
             .write_all(line.as_bytes())
             .and_then(|_| output.write_all(b"\n"))
             .and_then(|_| output.flush())
             .map_err(|e| format!("Desktop host input failed: {e}"))
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.reader
+            .lock()
+            .is_ok_and(|reader| reader.as_ref().is_some_and(|thread| !thread.is_finished()))
+            && self
+                .child
+                .lock()
+                .is_ok_and(|mut child| matches!(child.try_wait(), Ok(None)))
     }
 
     pub fn shutdown(&self) {
@@ -274,6 +303,7 @@ mod tests {
             task_id: "task-1".into(),
             conversation_id: "conversation-1".into(),
             text: "Inspect the current task context".into(),
+            history: Vec::new(),
             mode: crate::assist::Mode::Assist,
             model: "deepseek-v4.1-flash".into(),
             hwnd: Some(42),

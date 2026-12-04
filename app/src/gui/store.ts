@@ -1,5 +1,7 @@
-import { broadcastSettings, DEFAULT_SETTINGS, fetchEngineStatus, fetchSettings, onSettingsUpdated, persistSettings } from './ipc';
+import { broadcastSettings, DEFAULT_SETTINGS, fetchEngineStatus, fetchSettings, onRuntimeUpdate, onSettingsUpdated, persistSettings } from './ipc';
 import type { AppSettings, EngineGuiStatus } from './types';
+import { setLocale } from './i18n';
+import { statusFromRuntime } from './status';
 
 type Listener = (source: 'draft' | 'external' | 'status' | 'saved') => void;
 
@@ -18,7 +20,6 @@ class SettingsStore {
   private isLoaded = false;
   private isDirty = false;
   private changedFields = new Set<keyof AppSettings>();
-  private pendingSave: Promise<void> | null = null;
   private listeners: Set<Listener> = new Set();
 
   async init(): Promise<void> {
@@ -39,7 +40,8 @@ class SettingsStore {
       this.notify('external');
     });
 
-    window.setInterval(() => { void this.refreshEngineStatus(); }, 1000);
+    const unlisten = onRuntimeUpdate((runtime) => this.updateEngineStatus(statusFromRuntime(runtime)));
+    window.addEventListener('pagehide', unlisten, { once: true });
     this.notify('saved');
   }
 
@@ -80,24 +82,14 @@ class SettingsStore {
     }
   }
 
-  saveDraft(): Promise<void> {
+  async saveDraft(): Promise<void> {
     const snapshot = { ...this.draft };
-    const saving = (async () => {
-      await persistSettings(snapshot);
-      broadcastSettings(snapshot);
-      this.committed = snapshot;
-      this.changedFields = new Set((Object.keys(snapshot) as (keyof AppSettings)[]).filter((key) => this.draft[key] !== snapshot[key]));
-      this.isDirty = this.changedFields.size > 0;
-      this.notify('saved');
-    })();
-    this.pendingSave = saving;
-    return saving.finally(() => {
-      if (this.pendingSave === saving) this.pendingSave = null;
-    });
-  }
-
-  async waitForPendingSave(): Promise<void> {
-    await this.pendingSave;
+    await persistSettings(snapshot);
+    broadcastSettings(snapshot);
+    this.committed = snapshot;
+    this.changedFields = new Set((Object.keys(snapshot) as (keyof AppSettings)[]).filter((key) => this.draft[key] !== snapshot[key]));
+    this.isDirty = this.changedFields.size > 0;
+    this.notify('saved');
   }
 
   discardDraft(): void {
@@ -126,6 +118,7 @@ class SettingsStore {
   }
 
   private applyAppearance(): void {
+    setLocale(this.draft.language);
     const theme = this.draft.theme === 'system'
       ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
       : this.draft.theme;

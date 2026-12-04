@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 let closeCurrent: (() => void) | undefined;
 let nextId = 0;
 
@@ -13,7 +14,7 @@ export function createDropdown(select: HTMLSelectElement): HTMLElement {
   trigger.setAttribute('aria-expanded', 'false');
   const name = select.getAttribute('aria-label') || select.previousElementSibling?.querySelector('.settings-row-label')?.textContent
     || select.previousElementSibling?.textContent?.trim() || select.closest('.settings-row')?.querySelector('.settings-row-label')?.textContent
-    || select.closest('.kaji-card')?.querySelector('.kaji-card-title')?.textContent || 'Choose an option';
+    || select.closest('.kaji-card')?.querySelector('.kaji-card-title')?.textContent || t('Choose an option');
   trigger.setAttribute('aria-label', name.replace(/\s+/g, ' ').trim());
   const label = document.createElement('span');
   const chevron = document.createElement('i');

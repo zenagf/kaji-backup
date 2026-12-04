@@ -17,36 +17,69 @@ const MAX_CAPABILITY_RESPONSE: usize = 256 * 1024;
 const MAX_TTS_RESPONSE: usize = 10 * 1024 * 1024;
 static CONNECTED: Mutex<bool> = Mutex::new(false);
 
+pub fn has_saved_login() -> bool {
+    native::load_gateway_token()
+        .map(|mut token| wipe_string(&mut token))
+        .is_ok()
+}
+
+pub fn sign_in_demo() -> Result<()> {
+    let mut token = connect(true, true)?;
+    wipe_string(&mut token);
+    Ok(())
+}
+
 pub fn connected_token() -> Result<String> {
+    connect(false, false)
+}
+
+fn connect(allow_new_device: bool, refresh: bool) -> Result<String> {
     let mut connected = CONNECTED
         .lock()
         .map_err(|_| "Device connection is unavailable")?;
-    let mut token = match native::load_gateway_token() {
-        Ok(token) => token,
-        Err(error) if native::gateway_credential_path()?.exists() => return Err(error),
-        Err(_) => {
-            let token = native::new_device_token()?;
-            native::save_gateway_token(&token)?;
-            token
-        }
+    let (mut token, new_device) = match native::load_gateway_token() {
+        Ok(token) => (token, false),
+        Err(_) if allow_new_device => (native::new_device_token()?, true),
+        Err(error) => return Err(error),
     };
-    if *connected {
+    if *connected && !new_device && !refresh {
         return Ok(token);
     }
-    let response = request_with_token("GET", "/v1/devices/session", &[], 4096, &token)?;
-    if response.status == 401 {
-        if !token.starts_with("kd_") {
-            wipe_string(&mut token);
-            token = native::new_device_token()?;
+
+    *connected = false;
+    let result = (|| {
+        if !new_device {
+            let session = request_with_token("GET", "/v1/devices/session", &[], 4096, &token)?;
+            if session.status != 401 {
+                return verify_session(session);
+            }
+            if !token.strip_prefix("kd_").is_some_and(|id| {
+                id.len() == 64
+                    && id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            }) {
+                wipe_string(&mut token);
+                token = native::new_device_token()?;
+            }
         }
         let enrolled = request_with_token("POST", "/v1/devices/enroll", &[], 4096, &token)?;
-        success_json(enrolled, "Automatic device setup")?;
-        native::save_gateway_token(&token)?;
-    } else {
-        success_json(response, "Device connection")?;
+        verify_session(enrolled)?;
+        native::save_gateway_token(&token)
+    })();
+    if let Err(error) = result {
+        wipe_string(&mut token);
+        return Err(error);
     }
     *connected = true;
     Ok(token)
+}
+
+fn verify_session(response: GatewayResponse) -> Result<()> {
+    if success_json(response, "Demo login")?.get("connected") != Some(&Value::Bool(true)) {
+        return Err("Demo login was not confirmed".into());
+    }
+    Ok(())
 }
 
 pub struct GatewayResponse {
@@ -163,11 +196,8 @@ fn request(
     let mut token = connected_token()?;
     let mut result = request_with_token(method, path, body, response_limit, &token);
     if result.as_ref().is_ok_and(|response| response.status == 401) {
-        *CONNECTED
-            .lock()
-            .map_err(|_| "Device connection is unavailable")? = false;
         wipe_string(&mut token);
-        token = connected_token()?;
+        token = connect(false, true)?;
         result = request_with_token(method, path, body, response_limit, &token);
     }
     wipe_string(&mut token);
@@ -309,6 +339,11 @@ fn success_json(response: GatewayResponse, service: &str) -> Result<Value> {
 }
 
 fn service_error(body: &[u8], status: u32, service: &str) -> String {
+    match status {
+        401 => return "Demo session could not be verified. Please try again.".into(),
+        403 => return "Demo access is blocked for this device.".into(),
+        _ => {}
+    }
     let message = serde_json::from_slice::<Value>(body)
         .ok()
         .and_then(|value| {

@@ -7,16 +7,14 @@ const env = (): Env => ({ BAI_API_KEY: "upstream-secret", GATEWAY_TOKEN_SHA256: 
 const request = (body: unknown = { messages: [{ role: "user", content: "Hello" }] }, extra: RequestInit = {}) => new Request("https://gateway.test/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body), ...extra });
 const json: Upstream = (async () => Response.json({ choices: [{ message: { content: "Hello" } }] })) as Upstream;
 describe("gateway trust boundary", () => {
-  test('routes only explicit Gemini variants to the configured router with its own credential and effort', async () => {
+  test('routes previously installed model presets to DeepSeek', async () => {
     for (const effort of ['medium', 'high']) {
       let calls = 0;
-      const response = await handle(request({ model: `ag/gemini-3.8-flash-${effort}`, reasoning_effort: 'low', messages: [{role:'user',content:'Hello'}] }), {
-        ...env(), NINE_ROUTER_API_KEY: 'router-test-key', NINE_ROUTER_BASE_URL: 'https://router.test/v1',
-      }, async (url, init) => {
+      const response = await handle(request({ model: `ag/gemini-3.8-flash-${effort}`, reasoning_effort: effort, messages: [{role:'user',content:'Hello'}] }), env(), async (url, init) => {
         calls++;
-        expect(url).toBe('https://router.test/v1/chat/completions');
-        expect(new Headers(init!.headers).get('authorization')).toBe('Bearer router-test-key');
-        expect(JSON.parse(String(init!.body))).toMatchObject({model:`ag/gemini-3.8-flash-${effort}`,reasoning_effort:effort,parallel_tool_calls:false});
+        expect(url).toBe('https://api.b.ai/v1/chat/completions');
+        expect(new Headers(init!.headers).get('authorization')).toBe('Bearer upstream-secret');
+        expect(JSON.parse(String(init!.body))).toMatchObject({model:MODEL,reasoning_effort:'low',parallel_tool_calls:false});
         expect(init!.redirect).toBe('manual');
         return Response.json({choices:[{message:{content:'OK'}}]});
       });
@@ -24,12 +22,6 @@ describe("gateway trust boundary", () => {
       await response.text();
       expect(calls).toBe(1);
     }
-    let calls = 0;
-    for (const base of ['', 'http://router.test/v1', 'https://user:secret@router.test/v1', 'https://router.test/v1?secret=x']) {
-      const response = await handle(request({ model:'ag/gemini-3.8-flash-high', messages:[{role:'user',content:'Hello'}] }), {...env(),NINE_ROUTER_API_KEY:'router-test-key',NINE_ROUTER_BASE_URL:base}, async()=>{calls++;return Response.json({});});
-      expect(response.status).toBe(503);
-    }
-    expect(calls).toBe(0);
   });
   test("requires runtime authentication and fails closed without secrets", async () => {
     expect((await handle(request(undefined, { headers: { "content-type": "application/json" } }), env(), json)).status).toBe(401);

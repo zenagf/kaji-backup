@@ -1,5 +1,5 @@
 import { SERVICE_LIMITS, type ServiceName, type TtsUsage } from "./budget";
-import { GATEWAY_MODELS } from '../../app/shared/models';
+import { GATEWAY_MODEL } from '../../app/shared/models';
 
 export const STT_MODEL = "whisper-large-v3-turbo";
 export const TITLE_MODEL = "qwen/qwen3.8-27b";
@@ -16,8 +16,6 @@ const TTS_AUDIO_LIMIT = 2 * 1024 * 1024;
 export interface ServiceEnv {
   BAI_API_KEY?: string;
   BAI_VISION_VERIFIED?: string;
-  NINE_ROUTER_API_KEY?: string;
-  NINE_ROUTER_BASE_URL?: string;
   GROQ_API_KEY?: string;
   ELEVENLABS_API_KEY?: string;
   GATEWAY_TOKEN_SHA256: string;
@@ -144,6 +142,9 @@ async function transcribe(request: Request, env: ServiceEnv, upstream: ServiceUp
   const file = wav.buffer.slice(wav.byteOffset, wav.byteOffset + wav.byteLength) as ArrayBuffer;
   form.set("file", new Blob([file], { type: "audio/wav" }), "utterance.wav");
   form.set("model", STT_MODEL); form.set("response_format", "verbose_json"); form.set("temperature", "0");
+  form.set("prompt", language === "id"
+    ? "Kaji. Mode agen, mode bantuan, mode panduan, klik dwell, kontrol kepala, tema terang, tema gelap, command bar, top island, floating window, taskbar dock."
+    : "Kaji. Agent mode, Assist mode, Guide mode, dwell clicking, head control, light theme, dark theme, system theme, command bar, top island, floating window, taskbar dock.");
   if (language) form.set("language", language);
   const timed = signalFor(request, 60000);
   try {
@@ -347,10 +348,9 @@ async function capabilities(env: ServiceEnv, upstream: ServiceUpstream): Promise
   let sttUsage: AnyObject | null = null, titleUsage: AnyObject | null = null;
   try { [sttUsage, titleUsage] = await Promise.all([quotaStatus(env, "stt"), quotaStatus(env, "titles")]); } catch {}
   const reasoningAvailable = !!env.BAI_API_KEY && owner.remaining > 0 && !owner.busy;
-  const models = GATEWAY_MODELS.map(model => ({ ...model, available: !!(model.id === 'deepseek-v4.1-flash' ? env.BAI_API_KEY : env.NINE_ROUTER_API_KEY && env.NINE_ROUTER_BASE_URL) && owner.remaining > 0 && !owner.busy }));
-  const reasoning = { available: reasoningAvailable, model: "deepseek-v4.1-flash", models, ...(reasoningAvailable ? {} : { reason: !env.BAI_API_KEY ? "Provider key is missing" : owner.busy ? "A request is active" : "Daily request limit reached" }), remaining: owner.remaining, resetAt: owner.resetAt };
-  const visionAvailable=reasoningAvailable && env.BAI_VISION_VERIFIED === 'deepseek-v4.1-flash';
-  const vision = { available: visionAvailable, model: "deepseek-v4.1-flash", ...(!visionAvailable ? {reason:env.BAI_VISION_VERIFIED === 'deepseek-v4.1-flash' ? 'Reasoning service is unavailable' : 'Waiting for live image and tool verification'} : {}) };
+  const reasoning = { available: reasoningAvailable, model: GATEWAY_MODEL.id, models: [{ ...GATEWAY_MODEL, available: reasoningAvailable }], ...(reasoningAvailable ? {} : { reason: !env.BAI_API_KEY ? "Provider key is missing" : owner.busy ? "A request is active" : "Daily request limit reached" }), remaining: owner.remaining, resetAt: owner.resetAt };
+  const visionAvailable=reasoningAvailable && env.BAI_VISION_VERIFIED === GATEWAY_MODEL.id;
+  const vision = { available: visionAvailable, model: GATEWAY_MODEL.id, ...(!visionAvailable ? {reason:env.BAI_VISION_VERIFIED === GATEWAY_MODEL.id ? 'Reasoning service is unavailable' : 'Waiting for live image and tool verification'} : {}) };
   let groqModels = new Set<string>();
   if (env.GROQ_API_KEY) {
     try {

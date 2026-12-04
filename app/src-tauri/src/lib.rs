@@ -3,6 +3,7 @@ pub mod assist;
 pub mod composer;
 pub mod control;
 pub mod desktop;
+pub(crate) mod demo;
 pub mod diagnostics;
 pub mod document_worker;
 pub mod engine;
@@ -11,12 +12,13 @@ pub mod gateway_client;
 pub mod gui;
 pub mod history;
 pub mod native;
+pub mod offline_voice;
 pub mod overlay;
 pub mod review;
 pub mod runtime;
 pub mod sensor;
 pub mod uia;
-pub mod updates;
+pub mod voice_commands;
 
 pub type Result<T> = std::result::Result<T, String>;
 

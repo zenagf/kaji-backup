@@ -78,14 +78,14 @@ export interface VoiceState {
   reason: string;
   audioLevel: number;
   transcript: string;
-  pendingSpeech?: string | null;
+  captureMode?: 'wake' | 'utterance';
 }
 
 export type AudioControl =
   | { type: 'start'; mode: 'wake' | 'utterance'; wakeEnabled: boolean; inputDeviceId?: string; noiseSuppression: boolean; sensitivity: number; soundEffects?: boolean }
   | { type: 'stop' }
   | { type: 'push-to-talk'; active: boolean }
-  | { type: 'play'; utteranceId: string; voiceSessionId: number; conversationId: string; audioBase64: string; mimeType: 'audio/mpeg' | 'audio/wav'; outputDeviceId?: string; volume: number };
+  | { type: 'play'; utteranceId: string; voiceSessionId: number; conversationId: string | null; audioBase64: string; mimeType: 'audio/mpeg' | 'audio/wav'; outputDeviceId?: string; volume: number };
 
 export type SensorControl =
   | { type: 'start'; cameraDeviceId?: string }
@@ -97,6 +97,7 @@ export interface OverlayState {
   target: ScreenRect | null;
   targetLabel: string;
   dwellProgress: number;
+  dwellRect?: ScreenRect | null;
   cursorEnabled: boolean;
   highlightEnabled: boolean;
   viewport?: { left: number; top: number; width: number; height: number; scaleFactor: number };
@@ -129,6 +130,7 @@ export interface RuntimeSnapshot {
   question: PendingQuestion | null;
   message: string;
   head: HeadState;
+  attachments?: ArtifactReference[];
   voice: VoiceState;
   overlay: OverlayState;
   layout: { active: boolean };
@@ -145,7 +147,8 @@ export type RuntimeAction =
   | { type: 'mode'; mode: Mode }
   | { type: 'head' | 'dwell'; enabled: boolean }
   | { type: 'listen'; enabled: boolean; immediate?: boolean }
-  | { type: 'calibrate' | 'file.select' | 'document.select' | 'layout.restore' | 'services.refresh' }
+  | { type: 'listen.submit' }
+  | { type: 'calibrate' | 'file.select' | 'file.remove' | 'document.select' | 'layout.restore' | 'services.refresh' }
   | { type: 'conversation.new' }
   | { type: 'conversation.open'; conversationId: string }
   | { type: 'conversation.rename'; conversationId: string; title: string }
@@ -163,7 +166,7 @@ export interface TaskStep {
 }
 
 export type DesktopHostInput =
-  | { type: 'start'; taskId: string; conversationId: string; text: string; mode: Mode; model?: string; hwnd?: number; nativeSessionId?: number; method?: ExecutionMethod }
+  | { type: 'start'; taskId: string; conversationId: string; text: string; history?: { role: 'user' | 'assistant'; text: string }[]; mode: Mode; model?: string; hwnd?: number; nativeSessionId?: number; method?: ExecutionMethod }
   | { type: 'answer'; taskId: string; questionId: string; answer: string }
   | { type: 'method'; taskId: string; questionId: string; method: ExecutionMethod | 'rephrase'; splitScreen: boolean }
   | { type: 'continue' | 'pause' | 'resume' | 'stop'; taskId: string }

@@ -6,13 +6,15 @@ import { playSendCue } from './audio-cue';
 
 export const WAKE_KEYWORD = {
   label: 'Hey Kaji',
-  threshold: 0.2,
+  score: 1.5,
+  threshold: 0.16,
   matches: [{ tokens: ['HH', 'EY1', 'K', 'AA1', 'JH', 'IY0'] }],
 };
-export const WAKE_ACTIVE_PATHS = 16;
+export const WAKE_ACTIVE_PATHS = 8;
 const MODEL_DATA = '/wake/preload.data';
 const MODEL_METADATA = '/wake/preload.js.metadata';
 const MAX_UTTERANCE_MS = 30_000;
+const WAKE_PREROLL_SAMPLES = 16_000;
 export function endSilenceMs(speechMs: number, pauseMs: number): number {
   return Math.min(2_000, 1_000 + speechMs * 0.08 + pauseMs * 0.6);
 }
@@ -30,6 +32,10 @@ export function shouldRestoreWake(snapshot: RuntimeSnapshot | null): boolean {
 
 export function shouldStartWake(snapshot: RuntimeSnapshot | null, enabled: boolean): boolean {
   return enabled && snapshot?.voice.sessionId === 0 && !snapshot.voice.enabled && snapshot.voice.phase === 'off';
+}
+
+export function selectedInputDevice(devices: Pick<MediaDeviceInfo, 'kind' | 'deviceId'>[], preferred?: string): string | undefined {
+  return preferred && preferred !== 'default' && devices.some(device => device.kind === 'audioinput' && device.deviceId === preferred) ? preferred : undefined;
 }
 
 export function utteranceRoute(snapshot: RuntimeSnapshot | null): { taskId?: string; questionId?: string; conversationId?: string; voiceSessionId: number } {
@@ -100,14 +106,16 @@ export class AudioHost {
   private mode: 'wake' | 'utterance' | null = null;
   private wakeEnabled = false;
   private soundEffects = false;
-  private knownInputs: Set<string> | undefined;
-  private recentInput: string | undefined;
+  private defaultInput: string | undefined;
+  private pendingInputChange = false;
   private inputDeviceId: string | undefined;
   private noiseSuppression = true;
   private deviceScan = 0;
   private sensitivity = 50;
   private speaking = false;
   private recording: Float32Array[] = [];
+  private wakePreroll: Float32Array[] = [];
+  private wakePrerollSamples = 0;
   private recordingMs = 0;
   private captureElapsedMs = 0;
   private quietMs = 0;
@@ -121,6 +129,7 @@ export class AudioHost {
   private capturing = false;
   private finishingUtterance = false;
   private transcriptionPending = false;
+  private pendingPlayback: Extract<AudioControl, { type: 'play' }> | undefined;
   private chain = Promise.resolve();
   private lastLevelAt = 0;
   private peakLevel = 0;
@@ -142,12 +151,15 @@ export class AudioHost {
     const devices = navigator.mediaDevices;
     const onDeviceChange = () => {
       const generation = this.generation;
-      const previous = this.recentInput;
+      const previous = this.defaultInput;
       void this.refreshInputDevices().then((inputs) => {
-        if (generation !== this.generation || previous === this.recentInput
-          || this.mode !== 'wake' || this.capturing || this.transcriptionPending || this.speaking
-          || inputs.some(device => device.deviceId === this.inputDeviceId)) return;
-        void this.start('wake', this.inputDeviceId, this.noiseSuppression);
+        if (generation !== this.generation || previous === this.defaultInput || !this.mode
+          || selectedInputDevice(inputs, this.inputDeviceId)) return;
+        this.pendingInputChange = true;
+        if (this.mode === 'wake' && !this.capturing && !this.transcriptionPending && !this.speaking) {
+          this.pendingInputChange = false;
+          void this.start('wake', this.inputDeviceId, this.noiseSuppression);
+        }
       });
     };
     devices?.addEventListener('devicechange', onDeviceChange);
@@ -163,13 +175,16 @@ export class AudioHost {
     }, { once: true });
     const snapshot = await fetchRuntime().catch(() => null);
     if (snapshot) this.acceptRuntime(snapshot);
-    if (shouldRestoreWake(snapshot)) {
+    if (this.generation !== 0) return;
+    const voice = this.runtimeSnapshot?.voice;
+    if (voice?.enabled && (voice.phase === 'starting' || voice.phase === 'wake')) {
       const settings = await fetchSettings();
+      if (this.generation !== 0 || this.runtimeSnapshot?.voice.sessionId !== voice.sessionId) return;
       this.wakeEnabled = settings.voice_activation;
       this.soundEffects = settings.sound_effects;
       this.sensitivity = settings.input_sensitivity;
-      await this.start('wake', settings.microphone, settings.noise_suppression);
-    } else if (snapshot?.voice.enabled && ['starting', 'listening', 'transcribing', 'speaking'].includes(snapshot.voice.phase)) {
+      await this.start(voice.phase === 'wake' ? 'wake' : voice.captureMode ?? 'utterance', settings.microphone, settings.noise_suppression);
+    } else if (voice?.enabled && ['listening', 'transcribing', 'speaking'].includes(voice.phase)) {
       await this.setPhase('error', 'Audio session restarted. Start listening again.');
     } else if (snapshot?.voice.sessionId === 0) {
       const settings = await fetchSettings();
@@ -199,6 +214,10 @@ export class AudioHost {
       else await this.finishUtterance();
       return;
     }
+    if (this.transcriptionPending) {
+      this.pendingPlayback = control;
+      return;
+    }
     await this.play(control);
   }
 
@@ -221,7 +240,7 @@ export class AudioHost {
       void stopping;
     }, MIC_START_TIMEOUT_MS);
     try {
-      if (!this.spotter && this.wakeEnabled) {
+      if (this.wakeEnabled && mode === 'wake') {
         const spotter = await createWakeSpotter(controller.signal);
         if (generation !== this.generation) { spotter.dispose(); return; }
         this.spotter = spotter;
@@ -248,12 +267,8 @@ export class AudioHost {
     const devices = await navigator.mediaDevices?.enumerateDevices().catch(() => null);
     const inputs = devices?.filter(device => device.kind === 'audioinput') ?? [];
     if (!devices || scan !== this.deviceScan) return inputs;
-    const ids = new Set(inputs.map(device => device.deviceId).filter(id => id && id !== 'default' && id !== 'communications'));
-    if (this.knownInputs) {
-      this.recentInput = [...ids].find(id => !this.knownInputs!.has(id))
-        ?? (this.recentInput && ids.has(this.recentInput) ? this.recentInput : undefined);
-    }
-    if (ids.size || this.knownInputs) this.knownInputs = ids;
+    const selected = inputs.find(device => device.deviceId === 'default');
+    this.defaultInput = selected ? `${selected.groupId}:${selected.label}` : undefined;
     return inputs;
   }
 
@@ -262,8 +277,7 @@ export class AudioHost {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone capture is unavailable');
     const devices = await this.refreshInputDevices();
     if (!this.mode || generation !== this.generation) return;
-    const pinned = inputDeviceId && devices.some(device => device.deviceId === inputDeviceId) ? inputDeviceId : undefined;
-    const selected = pinned ?? this.recentInput;
+    const selected = selectedInputDevice(devices, inputDeviceId);
     const capture = (deviceId?: string) => navigator.mediaDevices.getUserMedia({ audio: {
       deviceId: deviceId ? { exact: deviceId } : undefined,
       noiseSuppression,
@@ -276,7 +290,7 @@ export class AudioHost {
     try {
       stream = await capture(selected);
     } catch (error) {
-      if (!selected || pinned || generation !== this.generation || !this.mode
+      if (!selected || generation !== this.generation || !this.mode
         || !['NotFoundError', 'OverconstrainedError', 'NotReadableError'].includes((error as DOMException)?.name)) throw error;
       stream = await capture();
     }
@@ -284,7 +298,17 @@ export class AudioHost {
     this.stream = stream;
     void this.refreshInputDevices();
     this.micLabel = stream.getAudioTracks()[0]?.label.replace(/^Default - /, '') || 'the selected microphone';
-    this.stream.getAudioTracks()[0]?.addEventListener('ended', () => { void this.stop().then(() => this.setPhase('error', 'Microphone disconnected')); }, { once: true });
+    this.stream.getAudioTracks()[0]?.addEventListener('ended', () => {
+      void this.refreshInputDevices().then(async inputs => {
+        if (generation !== this.generation || !this.mode) return;
+        if (this.mode === 'wake' && inputs.length && !selectedInputDevice(inputs, this.inputDeviceId)) {
+          await this.start('wake', this.inputDeviceId, this.noiseSuppression);
+        } else {
+          await this.stop();
+          await this.setPhase('error', 'Microphone disconnected');
+        }
+      });
+    }, { once: true });
     try { this.context = new AudioContext({ sampleRate: 16_000 }); }
     catch { this.context = new AudioContext(); }
     const context = this.context;
@@ -293,7 +317,7 @@ export class AudioHost {
     this.source = this.context.createMediaStreamSource(this.stream);
     this.processor = new AudioWorkletNode(this.context, 'kaji-audio-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
     this.processor.port.onmessage = (event: MessageEvent<Float32Array>) => {
-      if (generation !== this.generation || !this.mode) return;
+      if (generation !== this.generation || !this.mode || this.speaking || this.transcriptionPending) return;
       const samples = downsample(event.data, context.sampleRate);
       this.chain = this.chain.then(() => {
         if (generation === this.generation && this.mode) return this.handleSamples(samples);
@@ -324,23 +348,30 @@ export class AudioHost {
       return;
     }
     if (this.mode !== 'wake' || !this.wakeEnabled || !this.spotter) return;
+    this.wakePreroll.push(samples);
+    this.wakePrerollSamples += samples.length;
+    while (this.wakePrerollSamples > WAKE_PREROLL_SAMPLES) {
+      this.wakePrerollSamples -= this.wakePreroll.shift()!.length;
+    }
     const generation = this.generation;
     const hits = await this.spotter.processAudio(samples, 16_000);
     if (generation !== this.generation || this.mode !== 'wake') return;
-    if (hits.some((hit) => hit.label === 'Hey Kaji')) void this.beginUtterance();
+    if (hits.some((hit) => hit.label === WAKE_KEYWORD.label)) void this.beginUtterance(this.wakePreroll);
   }
 
-  private async beginUtterance(): Promise<void> {
+  private async beginUtterance(preroll: Float32Array[] = []): Promise<void> {
     if (!this.mode || this.capturing || this.transcriptionPending || this.speaking) return;
-    this.recording = [];
-    this.recordingMs = 0;
+    this.recording = preroll;
+    this.recordingMs = preroll.reduce((sum, chunk) => sum + chunk.length, 0) / 16;
+    this.wakePreroll = [];
+    this.wakePrerollSamples = 0;
     this.captureElapsedMs = 0;
     this.quietMs = 0;
     this.speechMs = 0;
     this.pauseEstimateMs = 0;
     this.speechLevel = 0;
     this.noiseFloor = 0;
-    this.heardSpeech = false;
+    this.heardSpeech = preroll.length > 0;
     this.capturing = true;
     this.finishingUtterance = false;
     const generation = this.generation;
@@ -384,7 +415,7 @@ export class AudioHost {
   }
 
   private async finishUtterance(): Promise<void> {
-    if (this.finishingUtterance || this.transcriptionPending) return;
+    if (!this.capturing || this.finishingUtterance || this.transcriptionPending) return;
     if (!this.recording.length) { this.capturing = false; await this.resumeWakeOrStop(); return; }
     this.finishingUtterance = true;
     this.capturing = false;
@@ -425,7 +456,12 @@ export class AudioHost {
         this.transcriptionPending = false;
         this.captureRoute = Promise.resolve({ voiceSessionId: 0 });
         if (failed) await this.stop(false);
-        else await this.resumeWakeOrStop();
+        else {
+          const pending = this.pendingPlayback;
+          this.pendingPlayback = undefined;
+          if (pending) await this.play(pending, false);
+          if (generation === this.generation) await this.resumeWakeOrStop();
+        }
       }
     }
   }
@@ -462,14 +498,21 @@ export class AudioHost {
   private async resumeWakeOrStop(): Promise<void> {
     const generation = this.generation;
     if (this.wakeEnabled && this.spotter && this.mode) {
+      if (this.pendingInputChange) {
+        this.pendingInputChange = false;
+        await this.start('wake', this.inputDeviceId, this.noiseSuppression);
+        return;
+      }
       this.mode = 'wake';
       await this.spotter.reset().catch(() => {});
       if (generation !== this.generation || !this.mode) return;
       await this.setPhase('wake');
+    } else if (this.wakeEnabled && this.mode) {
+      await this.start('wake', this.inputDeviceId, this.noiseSuppression);
     } else if (this.mode) await this.stop();
   }
 
-  private async play(control: Extract<AudioControl, { type: 'play' }>): Promise<void> {
+  private async play(control: Extract<AudioControl, { type: 'play' }>, resumeCapture = true): Promise<void> {
     if (this.playedUtterances.has(control.utteranceId)) return;
     const generation = this.generation;
     const request = ++this.playbackRequest;
@@ -522,6 +565,11 @@ export class AudioHost {
       if (!current()) return;
       this.speaking = false;
       this.playbackSession = undefined;
+      if (!resumeCapture) return;
+      if (this.pendingInputChange && this.mode === 'wake') {
+        await this.resumeWakeOrStop();
+        return;
+      }
       await this.spotter?.reset().catch(() => {});
       if (!current() || failed) return;
       if (this.mode === 'wake') await this.setPhase('wake');
@@ -544,9 +592,13 @@ export class AudioHost {
     this.capturing = false;
     this.finishingUtterance = false;
     this.transcriptionPending = false;
+    this.pendingPlayback = undefined;
+    this.pendingInputChange = false;
     this.speaking = false;
     this.playbackSession = undefined;
     this.recording = [];
+    this.wakePreroll = [];
+    this.wakePrerollSamples = 0;
     const waiter = this.transcriptionWaiter;
     this.transcriptionWaiter = undefined;
     waiter?.resolve();

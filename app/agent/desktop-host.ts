@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline";
 import type { DesktopHostInput, DesktopHostOutput, Mode, PendingQuestion, TaskPhase } from "../shared/runtime";
-import { gatewayProvider } from "./gateway";
+import { desktopGatewayProvider } from "./gateway";
 import { Harness } from "./harness";
 import { NativeSession, type Transport } from "./native-session";
 import { desktopTools, type Executor } from './desktop-tools';
@@ -22,7 +22,9 @@ type ActiveTask = {
   harness?: Harness;
   question: TaskQuestion | null;
   startingActions: number;
+  guideConfirmed?: boolean;
   stopped: boolean;
+  cleanup?: Promise<void>;
   managed: boolean;
 };
 type HarnessFactory = (native: NativeSession, askUser: (title: string) => void, tools?: AgentTool[], model?: GatewayModelId) => Harness;
@@ -33,7 +35,7 @@ const oneLine = (value: string) => value.replace(/[\r\n]+/g, " ").replace(/\s+/g
 const validId = (value: unknown) => typeof value === "string" && value.length > 0 && value.length <= 128;
 
 function defaultHarness(native: NativeSession, askUser: (title: string) => void, tools: AgentTool[] = [], model?: GatewayModelId): Harness {
-  const provider = gatewayProvider(process.env.KAJI_GATEWAY_TOKEN ?? "", process.env.KAJI_GATEWAY_URL, model);
+  const provider = desktopGatewayProvider(process.env.KAJI_GATEWAY_TOKEN ?? "", process.env.KAJI_GATEWAY_URL, model);
   return new Harness(native, provider.model, provider.streamFn, undefined, askUser, tools);
 }
 
@@ -46,6 +48,12 @@ function validateAction(value: unknown): boolean {
     case "scroll": return Object.keys(value).length === 3 && [value.horizontal, value.vertical].every(v => v === null || typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100);
     default: return false;
   }
+}
+
+function validHistory(value: unknown): boolean {
+  return value === undefined || Array.isArray(value) && value.length <= 8 && value.every(message =>
+    isObject(message) && exactKeys(message, ['role', 'text']) && (message.role === 'user' || message.role === 'assistant')
+    && typeof message.text === 'string' && [...message.text].length <= 1600 && !!message.text.trim());
 }
 
 function validateNativeCommand(value: unknown, sessionId: number | null, confirmationPermit: string | null): asserts value is Record<string, unknown> {
@@ -100,16 +108,25 @@ class DesktopTransport implements Transport {
   private confirmationPermit: string | null = null;
   documentVerified = false;
   physicalVerified = false;
+  captureObserved = false;
   requestedDesktopWork = false;
   constructor(private readonly taskId: string, private readonly emit: (message: DesktopHostOutput) => void, sessionId?: number) {
     this.sessionId = sessionId ?? null;
   }
   authorizeConfirmation(id: string) { this.confirmationPermit = id; }
+  cancelPending() {
+    for (const [id, pending] of this.pending) {
+      if (pending.command === 'stop') continue;
+      clearTimeout(pending.timer);
+      this.pending.delete(id);
+      pending.reject(new Error('Desktop task was stopped'));
+    }
+  }
   request(command: Record<string, unknown>): Promise<any> {
     if (this.closed) return Promise.reject(new Error("Desktop task transport is closed"));
     try { validateNativeCommand(command, this.sessionId, this.confirmationPermit); }
     catch (error) { return Promise.reject(error); }
-    if (command.command !== 'status' && command.command !== 'task_context') this.requestedDesktopWork = true;
+    if (!['status', 'task_context', 'list_windows', 'list_applications'].includes(String(command.command))) this.requestedDesktopWork = true;
     if (['confirm','execute_physical'].includes(String(command.command))) this.confirmationPermit = null;
     const id = `${this.taskId}:${++this.nextId}`;
     return new Promise((resolve, reject) => {
@@ -127,10 +144,13 @@ class DesktopTransport implements Transport {
     clearTimeout(pending.timer); this.pending.delete(input.id);
     if (input.error !== undefined) { pending.reject(new Error(oneLine(input.error).slice(0, 500))); return; }
     if (input.result === undefined) { pending.reject(new Error("Native response omitted its result")); return; }
-    if (pending.command === 'bind_window') this.sessionId = null;
+    if (pending.command === 'bind_window' || pending.command === 'execute_physical') this.sessionId = null;
     if (pending.command === 'begin' && isObject(input.result) && Number.isSafeInteger(input.result.session)) this.sessionId = input.result.session;
     if (['document_create', 'document_edit'].includes(pending.command) && isObject(input.result) && isObject(input.result.verification) && input.result.verification.bytes > 0) this.documentVerified = true;
-    if (pending.command === 'capture_window' && isObject(input.result) && input.result.changedAfterAction === true) this.physicalVerified = true;
+    if (pending.command === 'capture_window' && isObject(input.result)) {
+      this.captureObserved = true;
+      if (input.result.changedAfterAction === true) this.physicalVerified = true;
+    }
     if (pending.command === 'execute_physical' && isObject(input.result)) this.physicalVerified = input.result.verified === true;
     if (pending.command === 'activate_window' && isObject(input.result) && input.result.verified === true) this.physicalVerified = true;
     if (pending.command === 'composer_control' && isObject(input.result) && input.result.verified === true) this.physicalVerified = true;
@@ -166,9 +186,10 @@ export class DesktopHost {
 
   private error(taskId: string | undefined, message: string) { this.emit({ type: "error", ...(taskId ? { taskId } : {}), message: oneLine(message).slice(0, 500) }); }
   private async start(input: Extract<DesktopHostInput, { type: "start" }>) {
+    if (this.active?.cleanup) await this.active.cleanup;
     if (this.active) { this.error(input.taskId, "Finish or stop the active task first"); return; }
     if (!validId(input.taskId) || !validId(input.conversationId) || typeof input.text !== "string" || !input.text.trim() || input.text.length > 16000
-      || !["guide", "assist", "agent"].includes(input.mode)) { this.error(validId(input.taskId) ? input.taskId : undefined, "Invalid task start"); return; }
+      || !validHistory(input.history) || !["guide", "assist", "agent"].includes(input.mode)) { this.error(validId(input.taskId) ? input.taskId : undefined, "Invalid task start"); return; }
     const selectedModel = input.model ?? 'deepseek-v4.1-flash';
     if (!GATEWAY_MODELS.some(model => model.id === selectedModel)) { this.error(input.taskId, 'Selected model is not enabled'); return; }
     const transport = new DesktopTransport(input.taskId, this.emit, input.nativeSessionId);
@@ -183,7 +204,7 @@ export class DesktopHost {
       const tools = current.managed ? desktopTools(current.native, input.mode, (options, recommended, split) => this.offerMethods(current, options, recommended, split), (id, title) => this.offerApproval(current, id, title)) : [];
       current.harness = this.createHarness(current.native, title => this.ask(current, "clarification", title), tools, selectedModel as GatewayModelId);
       this.emit({ type: "update", taskId: current.taskId, phase: "working", message: "Checking the current task context." });
-      const result = await current.harness.prompt(input.text);
+      const result = await current.harness.prompt(input.text, input.history);
       await this.finishRun(current, result);
     } catch (error) {
       if (this.active === current) {
@@ -265,10 +286,12 @@ export class DesktopHost {
       return;
     }
     if (result.state === "paused" || result.native.phase === "paused") {
-      this.emit({ type: "update", taskId: task.taskId, phase: "paused", message: oneLine(result.native.reason || "Task paused.") }); return;
+      const message = result.native.verification_pending ? 'Resume to check whether the action took effect.' : oneLine(result.native.reason || 'Task paused.');
+      this.emit({ type: 'update', taskId: task.taskId, phase: 'paused', message });
+      return;
     }
     const textReply = task.managed && !task.transport.requestedDesktopWork && !!oneLine(result.answer);
-    if (task.mode === "guide" && result.state === "finished" && !textReply) {
+    if (task.mode === "guide" && result.state === "finished" && !textReply && !task.guideConfirmed) {
       this.ask(task, "clarification", "Did the requested change happen?", [
         { id: "yes", label: "Yes", value: "yes" },
         { id: "not-yet", label: "Not yet", value: "not_yet" },
@@ -276,16 +299,27 @@ export class DesktopHost {
       this.emit({ type: "update", taskId: task.taskId, phase: "awaiting_user", message: oneLine(result.answer), question: this.publicQuestion(task.question!) });
       return;
     }
-    const verified = result.state === "finished" && !result.native.verification_pending && !result.native.inspection_required && (!task.managed || task.transport.documentVerified || task.transport.physicalVerified || task.native!.id > 0);
-    if (verified || (result.state === "finished" && textReply)) {
+    const verified = result.state === "finished" && !result.native.verification_pending && (
+      task.transport.documentVerified || task.transport.physicalVerified || task.transport.captureObserved
+      || !result.native.inspection_required && (!task.managed || task.native!.id > 0)
+    );
+    if (verified || (result.state === "finished" && (textReply || task.guideConfirmed))) {
       await this.dispose(task);
       this.emit({ type: "result", taskId: task.taskId, phase: "complete", message: oneLine(result.answer || "Task complete."), verified });
       return;
     }
-    const stopped = result.state === "stopped" || result.native.phase === "stopped";
+    const stopped = result.state === "stopped";
     const failed = result.state === "error" || result.state === "timed_out";
-    const message = result.state === "unverified" ? "Action was sent; its effect remains unverified. Inspect before retrying."
-      : result.state === "budget_exhausted" ? "Task limits reached; inspect current state before continuing."
+    const message = result.state === "unverified" ? "The action was sent. Check the app for the result before retrying."
+      : result.state === "budget_exhausted" ? "Task limit reached. Check the app, then ask for the next step."
+      : result.state === "timed_out" ? "The task ran out of time. Check the app before retrying."
+      : stopped ? oneLine(result.native.reason || 'Task stopped.')
+      : result.state === 'blocked' ? result.answer
+      : result.error && /^401\b/.test(result.error) ? 'Demo session could not be verified. Please try again.'
+      : result.error && /^403\b/.test(result.error) ? 'Demo access is blocked for this device.'
+      : result.error && /^(502|503|504)(?:\b|:)/.test(result.error) ? 'AI services are temporarily unavailable. Check the current app, then retry.'
+      : result.error?.startsWith('429') && /daily/i.test(result.error) ? 'The daily AI allowance is used up. Check AI & Models for the reset time.'
+      : result.error?.startsWith('429') ? 'AI requests are temporarily limited. Wait a minute, then check the app before retrying.'
       : oneLine(result.error || result.answer || "Task needs attention.");
     await this.dispose(task);
     this.emit({ type: "result", taskId: task.taskId, phase: stopped ? "stopped" : failed ? "error" : "blocked", message, verified: false });
@@ -303,7 +337,11 @@ export class DesktopHost {
       this.emit({ type: "update", taskId: task.taskId, question: null });
       if (question.kind === "approval") {
         if (question.desktopApprovalId) {
-          if (input.answer !== 'approve') { this.emit({ type:'result',taskId:task.taskId,phase:'stopped',message:'Action cancelled.',verified:false }); await this.dispose(task); return; }
+          if (input.answer !== 'approve') {
+            await this.dispose(task);
+            this.emit({ type: 'result', taskId: task.taskId, phase: 'stopped', message: 'Action cancelled.', verified: false });
+            return;
+          }
           task.transport.authorizeConfirmation(question.desktopApprovalId);
           await task.native!.desktop('execute_physical', {approval_id:question.desktopApprovalId});
           task.native!.id = 0;
@@ -313,9 +351,9 @@ export class DesktopHost {
         const confirmationId = question.nativeConfirmationId;
         if (!confirmationId || !task.native) throw new Error("Native approval expired");
         if (input.answer !== "approve") {
-          await task.harness!.stop();
+          await this.dispose(task);
           this.emit({ type: "result", taskId: task.taskId, phase: "stopped", message: "Action cancelled.", verified: false });
-          await this.dispose(task, false); return;
+          return;
         }
         task.transport.authorizeConfirmation(confirmationId);
         await task.native.confirm(confirmationId);
@@ -323,6 +361,7 @@ export class DesktopHost {
         return;
       }
       if (question.guideCheck) {
+        task.guideConfirmed = input.answer === 'yes';
         const instruction = input.answer === "yes"
           ? "The user reports the requested effect is visible. Inspect the current application, verify the effect from observations, and continue only if verified."
           : input.answer === "not_yet"
@@ -333,12 +372,12 @@ export class DesktopHost {
       }
       await this.finishRun(task, await task.harness!.answer(input.answer));
     } catch (error) {
+      if (this.active !== task || task.stopped) return;
+      await this.dispose(task);
       if (question.kind === "approval") {
-        this.emit({ type: "result", taskId: task.taskId, phase: "blocked", message: "Approval expired or no longer matches the current action.", verified: false });
-        await this.dispose(task);
+        this.emit({ type: "result", taskId: task.taskId, phase: "blocked", message: "Approval expired or the target changed. Check the app before trying again.", verified: false });
       } else {
         this.emit({ type: "result", taskId: task.taskId, phase: "error", message: oneLine(error instanceof Error ? error.message : "Could not resume task"), verified: false });
-        await this.dispose(task);
       }
     }
   }
@@ -354,8 +393,9 @@ export class DesktopHost {
     if (!task || task.taskId !== input.taskId) return;
     try {
       task.question = null;
-      const status = await task.harness!.pause();
-      this.emit({ type: "update", taskId: task.taskId, phase: "paused", message: oneLine(status.reason || "Task paused."), question: null });
+      await task.harness!.pause();
+      task.question = null;
+      if (this.active === task && !task.stopped) this.emit({ type: "update", taskId: task.taskId, phase: "paused", message: "Task paused.", question: null });
     } catch (error) { this.error(task.taskId, error instanceof Error ? error.message : "Could not pause task"); }
   }
   private async resume(input: TaskControl & { type: "resume" }) {
@@ -367,20 +407,25 @@ export class DesktopHost {
   private async stop(input: TaskControl & { type: "stop" }) {
     const task = this.active;
     if (!task || task.taskId !== input.taskId) return;
-    task.stopped = true;
-    try { await task.harness!.stop(); }
-    catch (error) { this.error(task.taskId, error instanceof Error ? error.message : "Could not stop task"); }
+    const cleanup = this.dispose(task);
+    task.transport.cancelPending();
+    await cleanup;
     this.emit({ type: "result", taskId: task.taskId, phase: "stopped", message: "Task stopped.", verified: false });
-    await this.dispose(task, false);
   }
-  private async dispose(task: ActiveTask, stopNative = true) {
-    if (this.active !== task) return;
+  private dispose(task: ActiveTask): Promise<void> {
+    if (this.active !== task) return Promise.resolve();
+    if (task.cleanup) return task.cleanup;
     task.stopped = true;
     task.question = null;
-    try { if (stopNative && task.harness) await task.harness.stop(); }
-    catch {}
-    await task.transport.close();
-    if (this.active === task) this.active = null;
+    task.cleanup = (async () => {
+      try {
+        if (task.harness) await task.harness.stop();
+        else await task.native?.stop();
+      } catch {}
+      await task.transport.close();
+      if (this.active === task) this.active = null;
+    })();
+    return task.cleanup;
   }
   async shutdown() {
     if (this.active) {
@@ -400,8 +445,9 @@ export function parseInput(line: string): DesktopHostInput {
   if (!isObject(value) || typeof value.type !== "string") throw new Error("Invalid desktop host input");
   switch (value.type) {
     case "start":
-      if (!exactKeys(value, ["type", "taskId", "conversationId", "text", "mode", "model", "hwnd", "nativeSessionId", "method"])
+      if (!exactKeys(value, ["type", "taskId", "conversationId", "text", "history", "mode", "model", "hwnd", "nativeSessionId", "method"])
         || !validId(value.taskId) || !validId(value.conversationId) || typeof value.text !== "string" || !value.text.trim() || value.text.length > 16000
+        || !validHistory(value.history)
         || !["guide", "assist", "agent"].includes(String(value.mode))
         || value.model !== undefined && !GATEWAY_MODELS.some(model => model.id === value.model)
         || value.hwnd !== undefined && (!Number.isSafeInteger(value.hwnd) || value.hwnd <= 0)

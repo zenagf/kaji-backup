@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from docx import Document
-from docx.shared import Pt
+from docx.enum.section import WD_ORIENT
+from docx.shared import Inches, Mm, Pt
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
@@ -21,6 +22,11 @@ MAX_LINE_BYTES = 1_048_576
 MAX_DOCUMENT_BYTES = 100 * 1024 * 1024
 MAX_OPERATIONS = 100
 MAX_BLOCKS = 100
+PAPER_SIZES = {
+    "a4": (Mm(210), Mm(297)),
+    "letter": (Inches(8.5), Inches(11)),
+    "legal": (Inches(8.5), Inches(14)),
+}
 
 
 class WorkerError(ValueError):
@@ -152,6 +158,18 @@ def _apply_edit(document: Any, raw: Any) -> int:
             _object(operation, f"operation {index}", {"kind", "text"})
             document.core_properties.title = _text(operation.get("text"), "document title", 512)
             changed += 1
+        elif kind == "set_page_size":
+            _object(operation, f"operation {index}", {"kind", "size"})
+            size = operation.get("size")
+            if not isinstance(size, str) or size not in PAPER_SIZES:
+                raise WorkerError("size must be a4, letter or legal")
+            for section in document.sections:
+                width, height = PAPER_SIZES[size]
+                if section.orientation == WD_ORIENT.LANDSCAPE:
+                    width, height = height, width
+                if (section.page_width, section.page_height) != (width.twips * 635, height.twips * 635):
+                    section.page_width, section.page_height = width, height
+                    changed += 1
         else:
             raise WorkerError(f"unsupported document operation: {kind[:64]}")
     return changed
@@ -223,6 +241,10 @@ def _write_verified(document: Any, output_path: Path) -> dict[str, Any]:
             if archive.testzip() is not None:
                 raise WorkerError("generated DOCX archive failed verification")
         verified = Document(temporary)
+        expected_sizes = [(section.page_width, section.page_height) for section in document.sections]
+        saved_sizes = [(section.page_width, section.page_height) for section in verified.sections]
+        if expected_sizes != saved_sizes:
+            raise WorkerError("generated DOCX page size did not survive saving")
         paragraphs = len(list(_all_paragraphs(verified)))
         tables = sum(1 for _ in verified.tables)
         output_path.parent.mkdir(parents=True, exist_ok=True)

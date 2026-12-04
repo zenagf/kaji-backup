@@ -66,3 +66,28 @@ test('anonymous enrollment fails closed without registration storage, IP identit
   expect((await call('devices/enroll', 'kd_' + 'a'.repeat(64))).status).toBe(429);
   expect((await call('devices/enroll', 'owner_secret_' + 'a'.repeat(40))).status).toBe(400);
 });
+
+test('an operator reset applies to one device once on the configured UTC day', async () => {
+  const state = storage();
+  const now = new Date(), date = now.toISOString().slice(0, 10), day = Math.floor(now.getTime() / 86400000);
+  const digest = 'a'.repeat(64), otherDigest = 'b'.repeat(64), revoked = 'c'.repeat(64);
+  const reset = { DEVICE_CHAT_RESET: `2000-01-01:${digest}` };
+  const registry = new DeviceRegistry({ storage: state }, reset);
+  const authorize = (digest: string, scope = 'chat') => registry.fetch(new Request('https://devices/authorize', {
+    method: 'POST', body: JSON.stringify({ digest, scope }),
+  }));
+  for (const id of [digest, otherDigest, revoked]) await state.put(`device:${id}`, {
+    revoked: id === revoked, day, counts: { chat: 100, tts: 100 },
+  });
+  expect((await authorize(digest)).status).toBe(429);
+  reset.DEVICE_CHAT_RESET = `${date}:${revoked}`;
+  expect((await authorize(revoked)).status).toBe(403);
+  reset.DEVICE_CHAT_RESET = `${date}:${digest}`;
+  expect((await authorize(otherDigest)).status).toBe(429);
+  expect((await authorize(digest, 'tts')).status).toBe(429);
+  const first = await Promise.all([authorize(digest), authorize(digest)]);
+  expect(first.map(response => response.status)).toEqual([200, 200]);
+  expect(await state.get(`device:${digest}`)).toMatchObject({ chatResetDay: day, counts: { chat: 2, tts: 100 } });
+  await state.put(`device:${digest}`, { revoked: false, day, chatResetDay: day, counts: { chat: 100 } });
+  expect((await authorize(digest)).status).toBe(429);
+});

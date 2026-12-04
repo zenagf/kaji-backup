@@ -1,3 +1,4 @@
+import { getLocale, t } from './i18n';
 import type { ConversationRecord, ConversationSummary, RuntimeSnapshot } from '../../shared/runtime';
 import { dispatchRuntime, getConversation, listConversations, navigateMain, onRuntimeUpdate, type RuntimeUnlisten } from './ipc';
 import { createTitleBar } from './components/TitleBar';
@@ -33,7 +34,7 @@ export class HistoryApp {
     const shell = document.createElement('div');
     shell.className = 'window-shell history-shell';
     shell.append(createDitherAccents(), createTitleBar({
-      windowLabel: 'main', title: 'Kaji', subtitle: this.conversationRoute ? 'Conversation' : 'History', showVersion: false,
+      windowLabel: 'main', title: 'Kaji', subtitle: this.conversationRoute ? t('Conversation') : t('History'), showVersion: false,
       onBack: () => { void this.back(); },
     }));
     const main = document.createElement('main');
@@ -54,7 +55,7 @@ export class HistoryApp {
     window.addEventListener('pagehide', () => this.unlisten?.(), { once: true });
     await this.unlisten.ready;
     if (this.newConversationRoute || (this.conversationRoute && !this.requestedId)) {
-      this.record = { id: this.runtime?.activeConversationId ?? '', title: 'New conversation', titleSource: 'local', createdAt: 0, updatedAt: 0, messages: [] };
+      this.record = { id: this.runtime?.activeConversationId ?? '', title: t('New conversation'), titleSource: 'local', createdAt: 0, updatedAt: 0, messages: [] };
       this.renderDetail();
     } else if (this.requestedId) await this.loadRecord(this.requestedId);
     else {
@@ -96,10 +97,10 @@ export class HistoryApp {
     const main = this.root.querySelector<HTMLElement>('#history-view')!;
     main.innerHTML = `
       <header class="history-heading">
-        <div><h1>Recents</h1><p class="history-subtitle">Your saved conversations</p></div>
-        <button class="btn-primary history-new" type="button"><i class="ri-add-line" aria-hidden="true"></i> New session</button>
+        <div><h1>${t("Recents")}</h1><p class="history-subtitle">${t("Your saved conversations")}</p></div>
+        <button class="btn-primary history-new" type="button"><i class="ri-add-line" aria-hidden="true"></i> ${t("New session")}</button>
       </header>
-      <label class="history-search"><i class="ri-search-line" aria-hidden="true"></i><span class="sr-only">Search conversations</span><input type="search" value="${escapeHtml(query)}" placeholder="Search conversations" autocomplete="off"></label>
+      <label class="history-search"><i class="ri-search-line" aria-hidden="true"></i><span class="sr-only">${t("Search conversations")}</span><input type="search" value="${escapeHtml(query)}" placeholder="${t("Search conversations")}" autocomplete="off"></label>
       <section class="history-results" aria-live="polite" aria-busy="${state === 'loading'}"></section>
       <p class="history-error" role="alert" hidden></p>`;
     main.querySelector<HTMLButtonElement>('.history-new')!.onclick = () => { void this.createConversation(); };
@@ -112,21 +113,21 @@ export class HistoryApp {
     const results = main.querySelector<HTMLElement>('.history-results')!;
     const error = main.querySelector<HTMLElement>('.history-error')!;
     if (state === 'loading') {
-      results.innerHTML = '<div class="history-state"><i class="ri-loader-4-line" aria-hidden="true"></i><span>Loading conversations…</span></div>';
+      results.innerHTML = `<div class="history-state"><i class="ri-loader-4-line" aria-hidden="true"></i><span>${t("Loading conversations…")}</span></div>`;
       return;
     }
     if (state === 'error') {
       results.replaceChildren();
       error.hidden = false;
-      error.textContent = 'Could not load history. Check connection and retry.';
+      error.textContent = t('Could not load history. Check connection and retry.');
       const retry = document.createElement('button');
-      retry.type = 'button'; retry.className = 'btn-secondary'; retry.textContent = 'Retry';
+      retry.type = 'button'; retry.className = 'btn-secondary'; retry.textContent = t('Retry');
       retry.onclick = () => { void this.loadList(search.value); };
       error.append(' ', retry);
       return;
     }
     if (rows.length === 0) {
-      results.innerHTML = `<div class="history-state"><i class="ri-chat-3-line" aria-hidden="true"></i><span>${query ? 'No matching conversations' : 'No conversations yet'}</span></div>`;
+      results.innerHTML = `<div class="history-state"><i class="ri-chat-3-line" aria-hidden="true"></i><span>${t(query ? 'No matching conversations' : 'No conversations yet')}</span></div>`;
       return;
     }
     const list = document.createElement('ul');
@@ -138,12 +139,12 @@ export class HistoryApp {
       open.type = 'button'; open.className = 'history-open';
       const title = document.createElement('span'); title.className = 'history-row-title'; title.textContent = row.title;
       const date = document.createElement('time'); date.className = 'history-row-date'; date.dateTime = new Date(row.updatedAt).toISOString();
-      date.textContent = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(row.updatedAt);
+      date.textContent = new Intl.DateTimeFormat(getLocale() === 'id' ? 'id-ID' : 'en-US', { month: 'short', day: 'numeric' }).format(row.updatedAt);
       open.append(title, date);
       open.onclick = () => { void this.open(row.id); };
-      const rename = document.createElement('button'); rename.type = 'button'; rename.className = 'history-row-action'; rename.title = `Rename ${row.title}`; rename.setAttribute('aria-label', `Rename ${row.title}`); rename.innerHTML = '<i class="ri-edit-line" aria-hidden="true"></i>';
+      const rename = document.createElement('button'); rename.type = 'button'; rename.className = 'history-row-action'; rename.title = t('Rename {title}', { title: row.title }); rename.setAttribute('aria-label', rename.title); rename.innerHTML = '<i class="ri-edit-line" aria-hidden="true"></i>';
       rename.onclick = () => this.rename(item, row);
-      const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'history-row-action'; remove.title = `Delete ${row.title}`; remove.setAttribute('aria-label', `Delete ${row.title}`); remove.innerHTML = '<i class="ri-delete-bin-line" aria-hidden="true"></i>';
+      const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'history-row-action'; remove.title = t('Delete {title}', { title: row.title }); remove.setAttribute('aria-label', remove.title); remove.innerHTML = '<i class="ri-delete-bin-line" aria-hidden="true"></i>';
       remove.onclick = () => { void this.remove(row); };
       item.append(open, rename, remove);
       list.append(item);
@@ -155,8 +156,8 @@ export class HistoryApp {
     const open = item.querySelector<HTMLButtonElement>('.history-open')!;
     const oldTitle = row.title;
     const edit = document.createElement('form'); edit.className = 'history-rename';
-    edit.innerHTML = '<label class="sr-only">Conversation title</label><input maxlength="80" required><button type="submit" aria-label="Save title"><i class="ri-check-line" aria-hidden="true"></i></button><button type="button" aria-label="Cancel rename"><i class="ri-close-line" aria-hidden="true"></i></button>';
-    const input = edit.querySelector('input')!; input.value = oldTitle; input.setAttribute('aria-label', 'Conversation title');
+    edit.innerHTML = `<label class="sr-only">${t("Conversation title")}</label><input maxlength="80" required><button type="submit" aria-label="${t("Save title")}"><i class="ri-check-line" aria-hidden="true"></i></button><button type="button" aria-label="${t("Cancel rename")}"><i class="ri-close-line" aria-hidden="true"></i></button>`;
+    const input = edit.querySelector('input')!; input.value = oldTitle; input.setAttribute('aria-label', t('Conversation title'));
     open.replaceWith(edit); input.focus(); input.select();
     edit.querySelector<HTMLButtonElement>('button[type="button"]')!.onclick = () => { edit.replaceWith(open); };
     edit.onsubmit = async (event) => {
@@ -178,8 +179,8 @@ export class HistoryApp {
     const approved = await new Promise<boolean>(resolve => {
       const content = document.createElement('div');
       content.className = 'modal-body';
-      content.innerHTML = `<p>Delete “${escapeHtml(row.title)}” and its saved messages?</p><div class="modal-actions"><button type="button" class="btn-secondary" data-modal-close>Cancel</button><button type="button" class="btn-primary" data-delete>Delete conversation</button></div>`;
-      const close = showModal('Delete conversation', content, () => resolve(false));
+      content.innerHTML = `<p>${t('Delete “{title}” and its saved messages?', { title: escapeHtml(row.title) })}</p><div class="modal-actions"><button type="button" class="btn-secondary" data-modal-close>${t("Cancel")}</button><button type="button" class="btn-primary" data-delete>${t("Delete conversation")}</button></div>`;
+      const close = showModal(t('Delete conversation'), content, () => resolve(false));
       content.querySelector<HTMLButtonElement>('[data-delete]')!.onclick = () => { resolve(true); close(); };
     });
     if (!approved) return;
@@ -216,18 +217,18 @@ export class HistoryApp {
 
   private renderLoadingDetail(): void {
     const main = this.root.querySelector<HTMLElement>('#history-view')!;
-    main.innerHTML = '<div class="history-state"><i class="ri-loader-4-line" aria-hidden="true"></i><span>Loading conversation…</span></div>';
+    main.innerHTML = `<div class="history-state"><i class="ri-loader-4-line" aria-hidden="true"></i><span>${t("Loading conversation…")}</span></div>`;
   }
 
   private renderMissingDetail(): void {
     const main = this.root.querySelector<HTMLElement>('#history-view')!;
-    main.innerHTML = '<div class="history-state"><span>Conversation is unavailable.</span><button class="btn-secondary" type="button">Back to history</button></div>';
+    main.innerHTML = `<div class="history-state"><span>${t("Conversation is unavailable.")}</span><button class="btn-secondary" type="button">${t("Back to history")}</button></div>`;
     main.querySelector('button')!.onclick = () => { void navigateMain('history.html?view=history'); };
   }
 
   private renderDetailError(): void {
     const main = this.root.querySelector<HTMLElement>('#history-view')!;
-    main.innerHTML = '<div class="history-state" role="alert"><span>Could not load conversation.</span><button class="btn-secondary" type="button">Retry</button></div>';
+    main.innerHTML = `<div class="history-state" role="alert"><span>${t("Could not load conversation.")}</span><button class="btn-secondary" type="button">${t("Retry")}</button></div>`;
     main.querySelector('button')!.onclick = () => { if (this.requestedId) void this.loadRecord(this.requestedId); };
   }
 
@@ -241,25 +242,25 @@ export class HistoryApp {
     const selection = [previousInput?.selectionStart ?? 0, previousInput?.selectionEnd ?? 0];
     const ownsTask = activeTask?.conversationId === this.record.id;
     const taskRunning = !!activeTask && !['complete', 'stopped', 'error', 'blocked'].includes(activeTask.phase);
-    const taskStatus = activeTask?.phase === 'paused' ? 'A task is paused.'
-      : ownsTask ? this.runtime?.message || activeTask?.message || 'Kaji is working'
-      : 'Another task is still running.';
+    const taskStatus = activeTask?.phase === 'paused' ? t('A task is paused.')
+      : ownsTask ? this.runtime?.message || activeTask?.message || t('Kaji is working')
+      : t('Another task is still running.');
     main.innerHTML = `
-      <header class="history-heading history-detail-heading"><div><h1></h1><p class="history-subtitle">Conversation</p></div><button type="button" class="btn-secondary history-back"><i class="ri-arrow-left-line" aria-hidden="true"></i> Recents</button></header>
-      <section class="conversation-transcript" aria-label="Conversation messages" aria-live="polite"></section>
+      <header class="history-heading history-detail-heading"><div><h1></h1><p class="history-subtitle">${t("Conversation")}</p></div><button type="button" class="btn-secondary history-back"><i class="ri-arrow-left-line" aria-hidden="true"></i> ${t("Recents")}</button></header>
+      <section class="conversation-transcript" aria-label="${t("Conversation messages")}" aria-live="polite"></section>
       <p class="conversation-status" role="status" hidden></p>
       <div class="conversation-pending-artifacts" ${this.runtime?.task?.conversationId === this.record.id && this.runtime.task.artifacts.length ? '' : 'hidden'}></div>
-      <form class="conversation-composer"><label class="sr-only" for="conversation-input">Continue conversation</label><textarea id="conversation-input" rows="2" placeholder="Continue this conversation" ${taskRunning ? 'disabled' : ''}></textarea><button type="button" class="conversation-attach" aria-label="Attach file" title="Attach file" ${taskRunning ? 'disabled' : ''}><i class="ri-attachment-2" aria-hidden="true"></i></button><button type="submit" class="conversation-send btn-primary" ${taskRunning ? 'disabled' : ''}><i class="ri-arrow-up-line" aria-hidden="true"></i><span class="sr-only">Send</span></button></form>
-      <button class="history-restore-layout" type="button" hidden><i class="ri-layout-2-line" aria-hidden="true"></i> Restore layout</button>`;
+      <form class="conversation-composer"><label class="sr-only" for="conversation-input">${t("Continue conversation")}</label><textarea id="conversation-input" rows="2" placeholder="${t("Continue this conversation")}" ${taskRunning ? 'disabled' : ''}></textarea><button type="button" class="conversation-attach" aria-label="${t("Attach file")}" title="${t("Attach file")}" ${taskRunning ? 'disabled' : ''}><i class="ri-attachment-2" aria-hidden="true"></i></button><button type="submit" class="conversation-send btn-primary" ${taskRunning ? 'disabled' : ''}><i class="ri-arrow-up-line" aria-hidden="true"></i><span class="sr-only">${t("Send")}</span></button></form>
+      <button class="history-restore-layout" type="button" hidden><i class="ri-layout-2-line" aria-hidden="true"></i> ${t("Restore layout")}</button>`;
     main.querySelector('h1')!.textContent = this.record.title;
     main.querySelector<HTMLButtonElement>('.history-back')!.onclick = () => { void navigateMain('history.html?view=history'); };
     const transcript = main.querySelector<HTMLElement>('.conversation-transcript')!;
     if (this.record.messages.length === 0) {
-      transcript.innerHTML = '<div class="history-state"><span>No saved messages</span></div>';
+      transcript.innerHTML = `<div class="history-state"><span>${t("No saved messages")}</span></div>`;
     } else {
       for (const message of this.record.messages) {
         const row = document.createElement('article'); row.className = `conversation-message ${message.role}`;
-        const role = document.createElement('span'); role.className = 'conversation-role'; role.textContent = message.role === 'user' ? 'You' : 'Kaji';
+        const role = document.createElement('span'); role.className = 'conversation-role'; role.textContent = message.role === 'user' ? t('You') : 'Kaji';
         const text = document.createElement('p'); text.textContent = message.text;
         row.append(role, text);
         for (const artifact of message.artifacts ?? []) {
@@ -302,7 +303,7 @@ export class HistoryApp {
         if (this.record!.id) void this.loadRecord(this.record!.id);
       }).catch((error) => {
         const status = main.querySelector<HTMLElement>('.conversation-status')!;
-        status.hidden = false; status.textContent = error instanceof Error ? error.message : 'Could not send request.';
+        status.hidden = false; status.textContent = error instanceof Error ? error.message : t('Could not send request.');
         input.disabled = false; send.disabled = false;
       });
     };
@@ -318,9 +319,9 @@ export class HistoryApp {
     const container = document.createElement('section'); container.className = 'history-pending-question';
     const title = document.createElement('h2'); title.textContent = question.title; container.append(title);
     let answer = '';
-    const options = document.createElement('div'); options.className = 'history-question-options'; options.setAttribute('role', 'group'); options.setAttribute('aria-label', 'Choose a response');
+    const options = document.createElement('div'); options.className = 'history-question-options'; options.setAttribute('role', 'group'); options.setAttribute('aria-label', t('Choose a response'));
     const choices = question.kind === 'approval'
-      ? [{ id: 'approve', label: 'Approve', value: 'approve' }, { id: 'reject', label: 'Reject', value: 'reject' }]
+      ? [{ id: 'approve', label: t('Approve'), value: 'approve' }, { id: 'reject', label: t('Reject'), value: 'reject' }]
       : question.options;
     for (const option of choices) {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'composer-option'; button.textContent = option.label; button.setAttribute('aria-pressed', 'false');
@@ -333,11 +334,11 @@ export class HistoryApp {
       const arrangement = document.createElement('label'); arrangement.className = 'history-split-option';
       const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = splitScreen;
       checkbox.onchange = () => { splitScreen = checkbox.checked; };
-      const label = document.createElement('span'); label.textContent = 'Split screen: your app left, Kaji’s task right';
+      const label = document.createElement('span'); label.textContent = t('Split screen: your app left, Kaji’s task right');
       arrangement.append(checkbox, label); container.append(arrangement);
     }
     const controls = document.createElement('footer'); controls.className = 'history-question-controls';
-    const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'btn-secondary'; cancel.textContent = 'Cancel'; cancel.onclick = () => { void this.dispatch({ type: 'dismiss', taskId, questionId: question.id }); };
+    const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'btn-secondary'; cancel.textContent = t('Cancel'); cancel.onclick = () => { void this.dispatch({ type: 'dismiss', taskId, questionId: question.id }); };
     const askDifferently = () => {
       const request = this.runtime?.task?.request ?? '';
       void this.dispatch(methodChoiceAction(question, 'rephrase', false)).then(() => {
@@ -346,11 +347,11 @@ export class HistoryApp {
       });
     };
     if (question.kind === 'method' && !question.options.some((option) => option.value === 'rephrase')) {
-      const rephrase = document.createElement('button'); rephrase.type = 'button'; rephrase.className = 'btn-secondary'; rephrase.textContent = 'Ask differently';
+      const rephrase = document.createElement('button'); rephrase.type = 'button'; rephrase.className = 'btn-secondary'; rephrase.textContent = t('Ask differently');
       rephrase.onclick = askDifferently;
       controls.append(rephrase);
     }
-    const proceed = document.createElement('button'); proceed.type = 'button'; proceed.className = 'btn-primary'; proceed.textContent = question.kind === 'approval' ? 'Confirm' : 'Continue'; proceed.disabled = true;
+    const proceed = document.createElement('button'); proceed.type = 'button'; proceed.className = 'btn-primary'; proceed.textContent = question.kind === 'approval' ? t('Confirm') : t('Continue'); proceed.disabled = true;
     options.addEventListener('click', () => { proceed.disabled = !answer; });
     proceed.onclick = () => {
       if (!answer) return;
@@ -375,7 +376,7 @@ export class HistoryApp {
   private showError(message: string): void {
     const existing = this.root.querySelector<HTMLElement>('.history-global-error');
     const error = existing ?? document.createElement('p');
-    error.className = 'history-global-error'; error.setAttribute('role', 'alert'); error.textContent = message;
+    error.className = 'history-global-error'; error.setAttribute('role', 'alert'); error.textContent = t(message);
     if (!existing) this.root.querySelector('.history-main')?.prepend(error);
   }
 }

@@ -8,8 +8,10 @@ import zlib
 from pathlib import Path
 
 from docx import Document
+from docx.enum.section import WD_ORIENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.shared import Mm
 
 import worker
 
@@ -71,6 +73,29 @@ class DocumentWorkerTests(unittest.TestCase):
         self.assertEqual(verified.sections[0].header.paragraphs[0].text, "Header content")
         self.assertEqual(verified.core_properties.title, "Tidy heading")
         self.assertGreater(result["verification"]["bytes"], 0)
+
+    def test_a4_preserves_section_orientation_margins_and_source(self) -> None:
+        source = self.root / "source.docx"
+        output = self.root / "a4.docx"
+        document = Document()
+        document.sections[0].left_margin = Mm(15)
+        document.add_paragraph("Canvas brief")
+        document.add_section().orientation = WD_ORIENT.LANDSCAPE
+        document.save(source)
+        before = source.read_bytes()
+
+        result = worker.process({
+            "id": "a4", "operation": "edit", "sourcePath": str(source), "outputPath": str(output),
+            "operations": [{"kind": "set_page_size", "size": "a4"}],
+        })
+        self.assertEqual(result["changedItems"], 2)
+        self.assertEqual(source.read_bytes(), before)
+        verified = Document(output)
+        first, second = verified.sections
+        self.assertEqual((first.page_width.twips, first.page_height.twips), (11906, 16838))
+        self.assertEqual((second.page_width.twips, second.page_height.twips), (16838, 11906))
+        self.assertEqual(first.left_margin.twips, Mm(15).twips)
+        self.assertEqual(verified.paragraphs[0].text, "Canvas brief")
 
     def test_unknown_operation_cannot_create_output_or_modify_source(self) -> None:
         source = self.root / "source.docx"

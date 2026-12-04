@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { openGitHub } from '../ipc';
 import { prepareControls } from './Controls';
 
@@ -22,7 +23,7 @@ export function showModal(title: string, contentNode: HTMLElement, onClose?: () 
   const closeBtn = document.createElement('button');
   closeBtn.className = 'modal-close-btn';
   closeBtn.innerHTML = `<i class="ri-close-line"></i>`;
-  closeBtn.setAttribute('aria-label', 'Close dialog');
+  closeBtn.setAttribute('aria-label', t('Close dialog'));
   closeBtn.onclick = () => close();
   contentNode.querySelectorAll<HTMLElement>('[data-modal-close]').forEach((button) => {
     button.onclick = () => close();
@@ -82,23 +83,23 @@ export function showAboutModal(): void {
       <img src="/logo/kaji-mark.svg" alt="Kaji" width="40" height="40" />
       <div>
         <div style="font-family: var(--font-heading); font-weight: 700; font-size: 18px; color: var(--kaji-blue);">Kaji Desktop</div>
-        <div style="font-size: 13px; color: var(--text-secondary);">Version 0.1.4 (Windows Native)</div>
+        <div style="font-size: 13px; color: var(--text-secondary);">${t("Version 0.1.0 (Windows Native)")}</div>
       </div>
     </div>
     <p style="font-size: 13.5px; line-height: 1.5; color: var(--text-primary);">
-      Kaji is an assistive desktop companion providing voice guidance, computer control, and head-tracking interaction without chat clutter.
+      ${t("Kaji is an assistive desktop companion providing voice guidance, computer control, and head-tracking interaction without chat clutter.")}
     </p>
     <div class="about-credits">
-      <span>Team: <strong>rotforclout</strong></span>
+      <span>${t("Team:")} <strong>rotforclout</strong></span>
       <span>by Gamma Assyafi F.A.R</span>
     </div>
     <div class="about-actions">
-      <button class="btn-secondary" id="about-ok-btn">Done</button>
-      <a class="btn-primary" href="https://github.com/justhenix/kaji" target="_blank" rel="noopener noreferrer"><i class="ri-github-line"></i> Star on GitHub</a>
+      <button class="btn-secondary" id="about-ok-btn">${t("Done")}</button>
+      <a class="btn-primary" href="https://github.com/zenagf/kaji-backup" target="_blank" rel="noopener noreferrer"><i class="ri-github-line"></i> ${t("Star on GitHub")}</a>
     </div>
   `;
 
-  const close = showModal('About Kaji', content);
+  const close = showModal(t('About Kaji'), content);
   const github = content.querySelector('a')!;
   github.onclick = (event) => {
     event.preventDefault();
@@ -127,7 +128,7 @@ export function showShortcutRecorderModal(
 
   content.innerHTML = `
     <p style="font-size: 13.5px; color: var(--text-secondary);">
-      Press the desired key combination for <strong>${actionName}</strong>.
+      ${t("Press the desired key combination for")} <strong>${actionName}</strong>.
     </p>
     <div id="key-record-box" style="padding: 16px; border: 2px dashed var(--kaji-blue); border-radius: 10px; background: var(--surface-bg); text-align: center; font-family: var(--font-keycap); font-weight: 600; font-size: 16px; color: var(--kaji-blue);">
       ${currentShortcut}
@@ -136,12 +137,12 @@ export function showShortcutRecorderModal(
       <i class="ri-error-warning-line"></i> <span id="conflict-text"></span>
     </div>
     <div style="display: flex; justify-content: flex-end; gap: 10px;">
-      <button class="btn-secondary" id="rec-cancel-btn">Cancel</button>
-      <button class="btn-primary" id="rec-save-btn">Apply Shortcut</button>
+      <button class="btn-secondary" id="rec-cancel-btn">${t("Cancel")}</button>
+      <button class="btn-primary" id="rec-save-btn">${t("Apply Shortcut")}</button>
     </div>
   `;
 
-  const close = showModal('Edit Shortcut', content, () => {
+  const close = showModal(t('Edit Shortcut'), content, () => {
     window.removeEventListener('keydown', handleKeyDown, true);
   });
 
@@ -190,7 +191,7 @@ export function showShortcutRecorderModal(
       }
 
       if (conflictName) {
-        conflictText.textContent = `Conflict: This shortcut is already assigned to "${conflictName}".`;
+        conflictText.textContent = t('Conflict: This shortcut is already assigned to "{name}".', { name: conflictName });
         conflictMsg.style.display = 'flex';
         saveBtn.disabled = true;
       } else {
