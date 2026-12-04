@@ -4,7 +4,6 @@ import '../styles/global.css';
 import { site } from '../config/site';
 import Header from '../components/Header.astro';
 import Footer from '../components/Footer.astro';
-import DownloadDialog from '../components/DownloadDialog.astro';
 interface Props { title?: string; description?: string; noindex?: boolean }
 const { title = 'Kaji - Steer Hands Free', description = site.description, noindex = false } = Astro.props;
 ---
@@ -28,7 +27,6 @@ const { title = 'Kaji - Steer Hands Free', description = site.description, noind
     <Header />
     <main id="main" tabindex="-1"><slot /></main>
     <Footer />
-    <DownloadDialog />
   </body>
 </html>
 <script>

@@ -129,31 +129,21 @@ await check('document formatting tools stay beside the font selector', async () 
     expect(geometry.target.right).toBeLessThanOrEqual(geometry.bounds.right);
   }
 });
-for (const width of [1440, 390, 320]) {
-  await check(`download notice at ${width}px`, async () => {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto(base);
-    const trigger = page.getByRole('link', { name: 'Download', exact: true });
-    const dialog = page.getByRole('dialog', { name: 'Not available anymore, want to try?' });
-    await trigger.focus();
-    await page.keyboard.press('Enter');
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole('link', { name: '@heni0x on X (Twitter)' })).toHaveAttribute('href', 'https://x.com/heni0x');
-    await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused();
-    const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
-    expect(result.violations.map(v => v.id)).toEqual([]);
-    await dialog.screenshot({ path: new URL(`download-notice-${width}.png`, output).pathname.replace(/^\/(?=[A-Z]:)/, '') });
-    await page.keyboard.press('Escape');
-    await expect(dialog).toBeHidden();
-    await expect(trigger).toBeFocused();
-    for (const button of await page.getByRole('link', { name: 'Download for Windows', exact: true }).all()) {
-      await button.click();
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole('button', { name: 'Close' }).click();
-      await expect(dialog).toBeHidden();
-    }
-  });
-}
+await check('download buttons lead to the published Windows installer', async () => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(base);
+  const links = await page.getByRole('link', { name: /^Download( for Windows)?$/ }).all();
+  expect(links).toHaveLength(3);
+  for (const link of links) await expect(link).toHaveAttribute('href', '/download');
+  await links[0].focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/download\/?$/);
+  await expect(page.getByRole('link', { name: 'Download installer' })).toHaveAttribute(
+    'href', /^https:\/\/[^/]+\.public\.blob\.vercel-storage\.com\/windows\/v0\.1\.6\/Kaji-0\.1\.6-x64-setup\.exe$/,
+  );
+  await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'GitHub' }))
+    .toHaveAttribute('href', 'https://github.com/zenagf/kaji-backup');
+});
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 700 }]) {
   await check(`feature demonstrations play and restart at ${viewport.width}px`, async () => {
     await page.setViewportSize(viewport);
@@ -299,8 +289,8 @@ await check('static page remains complete without JavaScript', async () => {
   await expect(staticPage.getByRole('heading', { level: 1 })).toBeVisible();
   await expect(staticPage.locator('.hero-cursor img')).toBeVisible();
   await staticPage.getByRole('link', { name: 'Download for Windows' }).first().click();
-  await expect(staticPage.getByRole('heading', { name: 'Not available anymore, want to try?' })).toBeVisible();
-  await expect(staticPage.getByRole('link', { name: '@heni0x on X (Twitter)' })).toHaveAttribute('href', 'https://x.com/heni0x');
+  await expect(staticPage.getByRole('heading', { name: 'Get Kaji for Windows.' })).toBeVisible();
+  await expect(staticPage.getByRole('link', { name: 'Download installer' })).toBeVisible();
   await staticPage.screenshot({ path: new URL('no-javascript.png', output).pathname.replace(/^\/(?=[A-Z]:)/, ''), fullPage: true });
   await staticContext.close();
 });

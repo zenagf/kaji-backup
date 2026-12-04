@@ -14,7 +14,7 @@ const { code } = Astro.props;
         <p class="error-code">{code}</p>
         <h1 id="error-title">{code === 404 ? 'Looks like you went' : 'A little bump'}<br /><span class="accent">{code === 404 ? 'off course.' : 'along the way.'}</span></h1>
         {code === 500 && <p class="error-note">Something went wrong. Head home and try again in a moment.</p>}
-        <div class="actions"><a class="button" href="/"><Icon name="back" /> Go back home</a><a class="text-link" href="/download" data-download-notice>Download</a></div>
+        <div class="actions"><a class="button" href="/"><Icon name="back" /> Go back home</a><a class="text-link" href="/download">Download</a></div>
       </div>
       <div class="error-cursor"><DitherSand kind="cursor" cursor eager client:load /></div>
     </div>

@@ -2,7 +2,7 @@
 
 **Steer your screen hands-free.**
 
-[Website](https://kaji.henix.my.id) · [Try Kaji](https://x.com/heni0x)
+[Website](https://kaji-gamma.vercel.app) · [Download for Windows](https://kaji-gamma.vercel.app/download)
 
 ## Identity
 
