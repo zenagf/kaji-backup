@@ -3,7 +3,7 @@ import type { RuntimeSnapshot, ServiceCapability, ServiceCapabilities } from '..
 import { dispatchRuntime, onRuntimeUpdate } from '../ipc';
 import { LANGUAGE_OPTIONS } from '../types';
 import { store } from '../store';
-import { GATEWAY_MODEL } from '../../../shared/models';
+import { GATEWAY_MODEL, GATEWAY_MODELS, HYDROGEN_MODEL } from '../../../shared/models';
 
 type ServiceKey = keyof ServiceCapabilities;
 const services: { key: ServiceKey; label: string }[] = [
@@ -20,10 +20,7 @@ function renderServices(container: HTMLElement, snapshot: RuntimeSnapshot | null
     view.innerHTML = `<p class="service-state" role="alert">${t("Could not check service availability.")}</p>`;
     return;
   }
-  if (!snapshot?.services) {
-    view.innerHTML = `<p class="service-state" role="status">${t("Service availability is unavailable.")}</p>`;
-    return;
-  }
+  if (!snapshot?.services) return;
   const reason = snapshot.services.reasoning.reason;
   if (reason?.includes('gateway credential') && Object.values(snapshot.services).every(service => !service.available && service.reason === reason)) {
     view.innerHTML = `<p class="service-state" role="status">${t("AI services aren’t connected for this Windows account.")}</p>`;
@@ -33,16 +30,19 @@ function renderServices(container: HTMLElement, snapshot: RuntimeSnapshot | null
   list.className = 'service-list';
   for (const item of services) {
     const capability = snapshot.services[item.key] as ServiceCapability;
-    const row = document.createElement('div'); row.className = `service-row ${capability.available ? 'available' : 'unavailable'}`;
+    const selected = item.key === 'reasoning' ? capability.models?.find(model => model.id === store.committedSettings.model) : undefined;
+    const available = item.key === 'reasoning' && capability.models ? selected?.available === true : capability.available;
+    const modelId = selected?.id ?? capability.model;
+    const row = document.createElement('div'); row.className = `service-row ${available ? 'available' : 'unavailable'}`;
     const name = document.createElement('dt'); name.textContent = t(item.label);
     const detail = document.createElement('dd');
     const state = document.createElement('span'); state.className = 'service-value';
-    state.textContent = capability.available
-      ? (item.key === 'reasoning' || item.key === 'vision' ? GATEWAY_MODEL.label : capability.model)
+    state.textContent = available
+      ? GATEWAY_MODELS.find(model => model.id === modelId)?.label ?? modelId
       : capability.reason || t('Unavailable');
     detail.append(state);
     if (capability.remaining !== undefined) {
-      const quota = document.createElement('span'); quota.className = 'service-quota'; quota.textContent = capability.available ? t('Demo allowance') : t('Unavailable');
+      const quota = document.createElement('span'); quota.className = 'service-quota'; quota.textContent = available ? t('Demo allowance') : t('Unavailable');
       detail.append(quota);
     }
     row.append(name, detail); list.append(row);
@@ -51,7 +51,6 @@ function renderServices(container: HTMLElement, snapshot: RuntimeSnapshot | null
 }
 
 export function renderAiModelsPage(): HTMLElement {
-  void dispatchRuntime({ type: 'services.refresh' }).catch(() => {});
   const container = document.createElement('div');
   container.className = 'settings-content';
   const settings = store.settings;
@@ -61,8 +60,10 @@ export function renderAiModelsPage(): HTMLElement {
       <div class="header-text-group"><h2 class="header-title">${t("AI & Models")}</h2></div>
     </div>
     <div class="kaji-card"><div class="settings-row">
-      <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-stack-line" aria-hidden="true"></i></div><span>${t("Model")}</span></div>
-      <span class="service-value">${GATEWAY_MODEL.label}</span>
+      <div class="settings-row-info"><div class="settings-row-icon"><i class="ri-stack-line" aria-hidden="true"></i></div><label for="ai-model-select">${t("Model")}</label></div>
+      <select class="kaji-select" id="ai-model-select">
+        ${GATEWAY_MODELS.map(model => `<option value="${model.id}" ${settings.model === model.id ? 'selected' : ''}>${model.label}</option>`).join('')}
+      </select>
     </div></div>
     <div class="kaji-card service-card">
       <div class="kaji-card-title">${t("Services")}</div>
@@ -79,6 +80,11 @@ export function renderAiModelsPage(): HTMLElement {
         </select>
       </div>
     </div>`;
+  const modelSelect = container.querySelector<HTMLSelectElement>('#ai-model-select')!;
+  const hydrogen = modelSelect.querySelector<HTMLOptionElement>(`[value="${HYDROGEN_MODEL.id}"]`)!;
+  modelSelect.onchange = () => {
+    store.setDraftField('model', modelSelect.value || GATEWAY_MODEL.id);
+  };
   container.querySelector<HTMLSelectElement>('#ai-response-language')!.onchange = (event) => {
     store.setDraftField('response_language', (event.currentTarget as HTMLSelectElement).value);
   };
@@ -87,9 +93,13 @@ export function renderAiModelsPage(): HTMLElement {
   const update = (snapshot: RuntimeSnapshot) => {
     if (!active || snapshot.revision <= revision) return;
     revision = snapshot.revision;
+    const advertised = snapshot.services?.reasoning.models;
+    hydrogen.disabled = !!advertised && !advertised.some(model => model.id === HYDROGEN_MODEL.id);
     renderServices(container, snapshot);
   };
-  const unlisten = onRuntimeUpdate(update, () => { if (active) renderServices(container, null, true); });
+  const showFailure = () => { if (active) renderServices(container, null, true); };
+  const unlisten = onRuntimeUpdate(update, showFailure);
+  void dispatchRuntime({ type: 'services.refresh' }).catch(showFailure);
   const observer = new MutationObserver(() => {
     if (!container.isConnected) { active = false; unlisten(); observer.disconnect(); }
   });

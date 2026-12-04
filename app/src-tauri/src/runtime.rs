@@ -1283,6 +1283,7 @@ impl RuntimeManager {
         if self.handle_app_command(&request, None, source == Some("voice"))? {
             return Ok(());
         }
+        let model = self.gui.get_settings()?.model;
         let (conversation_id, task_id, mode, target) = {
             let mut inner = self.inner.lock().map_err(|_| "runtime state poisoned")?;
             if inner
@@ -1382,7 +1383,7 @@ impl RuntimeManager {
             text: request,
             history,
             mode,
-            model: crate::gui::DEFAULT_GATEWAY_MODEL.into(),
+            model,
             hwnd: None,
             native_session_id: None,
             method: None,

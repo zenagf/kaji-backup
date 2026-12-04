@@ -6,11 +6,13 @@ import { DesktopHost, parseInput } from "./desktop-host";
 import { NativeSession, type NativeStatus } from "./native-session";
 import { Harness } from "./harness";
 import { scriptedStream, toolCall } from "./test-support";
+import { HYDROGEN_MODEL } from '../shared/models';
 
 const model = groqProvider().getModels()[0]!;
 test('JSONL accepts the selected enabled model and rejects unregistered models', () => {
   const start = {type:'start',taskId:'wire',conversationId:'chat',text:'Hello',mode:'assist'};
   expect(parseInput(JSON.stringify({...start,model:'deepseek-v4.1-flash'}))).toMatchObject({model:'deepseek-v4.1-flash'});
+  expect(parseInput(JSON.stringify({ ...start, model: HYDROGEN_MODEL.id }))).toMatchObject({ model: HYDROGEN_MODEL.id });
   expect(()=>parseInput(JSON.stringify({...start,model:'ag/gemini-3.8-flash-medium'}))).toThrow();
   expect(()=>parseInput(JSON.stringify({...start,model:'arbitrary-provider'}))).toThrow();
   expect(()=>parseInput(JSON.stringify({...start,authorization:'forged'}))).toThrow();

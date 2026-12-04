@@ -230,8 +230,14 @@ describe("provider routes", () => {
     const result = await response.json() as any;
     expect(response.status).toBe(200);
     expect(result).toMatchObject({ reasoning: { available: true, model: "deepseek-v4.1-flash" }, vision: { available: false }, stt: { available: true, model: STT_MODEL }, titles: { available: true, model: TITLE_MODEL }, tts: { available: true, model: TTS_MODEL, voices: [{ id: "free-voice", name: "Ari" }] } });
-    const verified=await handle(request('/v1/capabilities'), {...env,BAI_VISION_VERIFIED:'deepseek-v4.1-flash'},upstream);
-    expect((await verified.json() as any).vision.available).toBeTrue();
+    expect(result.reasoning.models).toMatchObject([{ id: 'deepseek-v4.1-flash', available: true }, { id: 'ag/gemini-4-hydrogen-high', available: false }]);
+    const verified = await handle(request('/v1/capabilities'), {
+      ...env, BAI_VISION_VERIFIED: 'deepseek-v4.1-flash', NINE_ROUTER_BASE_URL: 'https://router.test/v1', NINE_ROUTER_API_KEY: 'router-fixture-key',
+    }, upstream);
+    expect(await verified.json()).toMatchObject({
+      reasoning: { model: 'deepseek-v4.1-flash', models: [{ id: 'deepseek-v4.1-flash', available: true }, { id: 'ag/gemini-4-hydrogen-high', available: true }] },
+      vision: { model: 'deepseek-v4.1-flash', available: true },
+    });
   });
 
   test("service quota reservations are atomic across concurrent calls and windows", async () => {

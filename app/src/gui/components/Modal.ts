@@ -1,3 +1,4 @@
+import { version } from '../../../package.json';
 import { t } from '../i18n';
 import { openGitHub } from '../ipc';
 import { prepareControls } from './Controls';
@@ -83,7 +84,7 @@ export function showAboutModal(): void {
       <img src="/logo/kaji-mark.svg" alt="Kaji" width="40" height="40" />
       <div>
         <div style="font-family: var(--font-heading); font-weight: 700; font-size: 18px; color: var(--kaji-blue);">Kaji Desktop</div>
-        <div style="font-size: 13px; color: var(--text-secondary);">${t("Version 0.1.0 (Windows Native)")}</div>
+        <div style="font-size: 13px; color: var(--text-secondary);">${t("Version {version} (Windows Native)", { version })}</div>
       </div>
     </div>
     <p style="font-size: 13.5px; line-height: 1.5; color: var(--text-primary);">

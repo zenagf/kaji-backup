@@ -8,6 +8,7 @@ use std::{
 use crate::engine::Engine;
 
 pub(crate) const DEFAULT_GATEWAY_MODEL: &str = "deepseek-v4.1-flash";
+const HYDROGEN_GATEWAY_MODEL: &str = "ag/gemini-4-hydrogen-high";
 
 fn default_speech_voice_id() -> String {
     "CwhRBWXzGAHq8TQ4Fs17".into() // ElevenLabs Roger
@@ -226,7 +227,10 @@ impl AppSettings {
         {
             return Err("response_style must be concise, balanced, or detailed".into());
         }
-        if self.model != DEFAULT_GATEWAY_MODEL {
+        if !matches!(
+            self.model.as_str(),
+            DEFAULT_GATEWAY_MODEL | HYDROGEN_GATEWAY_MODEL
+        ) {
             return Err("selected model is not enabled".into());
         }
         if !matches!(
@@ -318,7 +322,7 @@ impl GuiManager {
         {
             loaded_settings.confirmation_policy = "auto_review".into();
         }
-        loaded_settings.model = DEFAULT_GATEWAY_MODEL.into();
+        loaded_settings.model = migrate_gateway_model(&loaded_settings.model).into();
         for value in [
             &mut loaded_settings.language,
             &mut loaded_settings.recognition_language,
@@ -345,6 +349,15 @@ impl GuiManager {
             voice_active: Mutex::new(initial_voice),
             is_paused: Mutex::new(false),
         }
+    }
+}
+
+fn migrate_gateway_model(model: &str) -> &'static str {
+    match model {
+        HYDROGEN_GATEWAY_MODEL | "ag/gemini-3.8-flash-medium" | "ag/gemini-3.8-flash-high" => {
+            HYDROGEN_GATEWAY_MODEL
+        }
+        _ => DEFAULT_GATEWAY_MODEL,
     }
 }
 
@@ -477,7 +490,7 @@ fn get_settings_file_path() -> PathBuf {
 }
 #[cfg(test)]
 mod tests {
-    use super::AppSettings;
+    use super::{AppSettings, HYDROGEN_GATEWAY_MODEL, migrate_gateway_model};
 
     #[test]
     fn defaults_use_auto_review_and_adaptive_response() {
@@ -512,6 +525,15 @@ mod tests {
         ] {
             settings.model = model.into();
             assert!(settings.validate().is_err());
+        }
+        for model in [
+            HYDROGEN_GATEWAY_MODEL,
+            "ag/gemini-3.8-flash-medium",
+            "ag/gemini-3.8-flash-high",
+        ] {
+            settings.model = migrate_gateway_model(model).into();
+            assert_eq!(settings.model, HYDROGEN_GATEWAY_MODEL);
+            assert!(settings.validate().is_ok());
         }
     }
 }

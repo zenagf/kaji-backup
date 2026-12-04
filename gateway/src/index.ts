@@ -1,14 +1,12 @@
-import { GATEWAY_MODEL } from '../../app/shared/models';
+import { GATEWAY_MODEL, HYDROGEN_MODEL, resolveGatewayModel, type GatewayModelId } from '../../app/shared/models';
 export const MODEL = GATEWAY_MODEL.id;
 export { OwnerBudget } from "./budget";
 export { STT_MODEL, TTS_MODEL, TITLE_MODEL, TTS_MONTHLY_CREDIT_CAP } from "./services";
 import { handleServiceRequest, type ServiceEnv } from "./services";
 import { sha256, type DeviceBinding } from './devices';
+import { chatProvider } from './chat-provider';
 export { DeviceRegistry } from './devices';
-const ENDPOINT = "https://api.b.ai/v1/chat/completions";
 const BODY_LIMIT = 2 * 1024 * 1024;
-// Kaji 0.1.6 may still send these saved model IDs.
-const retiredModels = new Set(['ag/gemini-3.8-flash-medium', 'ag/gemini-3.8-flash-high']);
 export interface Env extends ServiceEnv {
   BAI_API_KEY?: string;
   GROQ_API_KEY?: string;
@@ -25,12 +23,12 @@ const error = (status: number, message: string) => new Response(JSON.stringify({
 const object = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
 const name = (v: unknown) => typeof v === "string" && /^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/.test(v);
 
-export function validate(v: unknown): Record<string, unknown> {
+export function validate(v: unknown): Record<string, unknown> & { model: GatewayModelId } {
   if (!object(v)) throw new Error("Expected a JSON object");
   const allowed = new Set(["model", "messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "temperature", "top_p", "tools", "tool_choice", "parallel_tool_calls", "reasoning_effort"]);
   if (Object.keys(v).some(k => !allowed.has(k))) throw new Error("Unsupported request parameter");
-  const retiredModel = typeof v.model === 'string' && retiredModels.has(v.model);
-  if (v.model !== undefined && v.model !== MODEL && !retiredModel) throw new Error("Model is not enabled");
+  const model = v.model === undefined ? MODEL : resolveGatewayModel(v.model)?.id;
+  if (!model) throw new Error("Model is not enabled");
   if (!Array.isArray(v.messages) || !v.messages.length || v.messages.length > 128) throw new Error("Expected 1–128 messages");
   let imageCount = 0;
   for (const m of v.messages) {
@@ -76,7 +74,12 @@ export function validate(v: unknown): Record<string, unknown> {
   if (v.tool_choice !== undefined && !["auto", "none", "required"].includes(v.tool_choice)
     && !(object(v.tool_choice) && v.tool_choice.type === "function" && object(v.tool_choice.function) && name(v.tool_choice.function.name))) throw new Error("Invalid tool choice");
   const { max_completion_tokens: _unused, ...body } = v;
-  return { ...body, model: MODEL, ...(retiredModel ? { reasoning_effort: 'low' } : {}), max_tokens: tokens, parallel_tool_calls: false };
+  return {
+    ...body, model,
+    // 9router uses SSE by default when the stream flag is absent.
+    ...(model === HYDROGEN_MODEL.id ? { stream: v.stream ?? false, reasoning_effort: 'high' } : {}),
+    max_tokens: tokens, parallel_tool_calls: false,
+  };
 }
 
 async function readBody(request: Request): Promise<string> {
@@ -152,11 +155,11 @@ export async function handle(request: Request, env: Env, upstream: Upstream = fe
   if (!chat) return handleServiceRequest(url.pathname, request, env, upstream);
   if (!env.REQUEST_LIMIT) return error(503, "Gateway is not configured");
   if (!/^application\/json(?:;|$)/i.test(request.headers.get("content-type") ?? "")) return error(415, "JSON required");
-  let body: Record<string, unknown>;
+  let body: ReturnType<typeof validate>;
   try { body = validate(JSON.parse(await readBody(request))); }
   catch (e) { return error(String(e).includes("exceeds") ? 413 : 400, e instanceof Error ? e.message : "Invalid body"); }
-  const providerKey = env.BAI_API_KEY;
-  if (!providerKey) return error(503, "AI provider is not configured");
+  const provider = chatProvider(body.model, env);
+  if (!provider) return error(503, "Selected model provider is not configured");
   try { if (requestIdentity === 'kaji-owner' && !(await env.REQUEST_LIMIT.limit({ key: requestIdentity })).success) return error(429, "Request limit reached; try later"); }
   catch { return error(503, "Rate limiter unavailable"); }
 
@@ -184,8 +187,8 @@ export async function handle(request: Request, env: Env, upstream: Upstream = fe
     catch { /* The 65-second lease expires even if release cannot reach the object. */ }
   };
   try {
-    const response = await upstream(ENDPOINT, {
-      method: "POST", headers: { "authorization": `Bearer ${providerKey}`, "content-type": "application/json" },
+    const response = await upstream(provider.endpoint, {
+      method: "POST", headers: { "authorization": `Bearer ${provider.apiKey}`, "content-type": "application/json" },
       // Workers supports manual/follow only. Never forward credentials through a redirect.
       body: JSON.stringify(body), redirect: "manual", signal: controller.signal,
     });

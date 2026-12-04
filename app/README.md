@@ -31,7 +31,7 @@ Python packaging follows the [official embedded-distribution guidance](https://d
 
 Build a Windows x64 setup executable with `bun run --cwd app package:windows`, using the default Cargo target directory. It produces a release build and a per-user NSIS installer under `app/src-tauri/target/release/bundle/nsis/`, including the managed agent and Python worker. The installer checks WebView2 and installs it if needed. Choose **Masuk Demo** on first launch. Kaji registers the device and keeps its login protected with Windows DPAPI. For quiet typed-input and dwell rehearsal, turn off Voice activation and Spoken feedback in Voice & Audio.
 
-`bun app/scripts/verify-demo-login.ts <kaji.exe>` checks the packaged app with disposable Windows profiles. It verifies first sign-in, session reuse, recovery from an unreadable or rejected login, migration to DeepSeek, and live replies in the composer.
+`bun app/scripts/verify-demo-login.ts <kaji.exe>` checks first sign-in, session reuse, recovery from an unreadable or rejected login, and live replies in the composer with disposable Windows profiles. Add `--hydrogen` to use the existing Windows device login and verify that an old Gemini selection opens as Gemini 4 Hydrogen (High), both models respond, and the DeepSeek choice persists after restart.
 
 `bun app/scripts/verify-desktop.ts --binary <installed-kaji.exe> --live-reply` checks the installed app in an isolated data profile and submits one real typed request with camera and voice disabled. It needs this Windows user's gateway login. The default run checks unavailable-login recovery without provider inference.
 

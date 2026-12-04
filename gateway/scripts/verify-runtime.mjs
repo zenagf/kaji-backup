@@ -57,3 +57,11 @@ try {
   console.log('PASS: Device enrollment persists in the actual SQLite binding and unregistered credentials remain rejected.');
   console.log("PASS: actual workerd/SQLite binding serializes owner and service quotas, rejects forged release, and persists reservations across restart. No model requests.");
 } finally { await worker.stop(); }
+
+const gateway = await unstable_dev(resolve(root, 'src/worker.ts'), { ...options, persistTo: false });
+try {
+  const health = await gateway.fetch('/health');
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { service: 'kaji-gateway', model: 'deepseek-v4.1-flash' });
+  console.log('PASS: the production entry point starts in workerd and reports the DeepSeek default.');
+} finally { await gateway.stop(); }

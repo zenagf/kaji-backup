@@ -1,3 +1,4 @@
+import { version } from '../../../package.json';
 import { t } from '../i18n';
 import { windowClose, windowMinimize } from '../ipc';
 
@@ -39,7 +40,7 @@ export function createTitleBar(options: TitleBarOptions): HTMLElement {
   if (options.showVersion) {
     const versionSpan = document.createElement('span');
     versionSpan.className = 'titlebar-version';
-    versionSpan.textContent = 'v0.1.7';
+    versionSpan.textContent = `v${version}`;
     brand.appendChild(versionSpan);
   }
 

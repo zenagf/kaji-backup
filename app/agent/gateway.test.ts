@@ -5,6 +5,7 @@ import { desktopTools } from './desktop-tools';
 import { NativeSession } from './native-session';
 import { validate } from '../../gateway/src/index';
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import { HYDROGEN_MODEL } from '../shared/models';
 
 test("gateway uses Pi's real Chat Completions adapter and runtime credential", async () => {
   const received: { payload?: any; auth?: string | null } = {};
@@ -18,6 +19,27 @@ test("gateway uses Pi's real Chat Completions adapter and runtime credential", a
     expect(result.stopReason).toBe("stop"); expect(result.content).toEqual([{ type: "text", text: "KAJI_OK" }]); expect(provider.model.input).toEqual(["text", "image"]);
     expect(received.auth).toBe(`Bearer ${token}`); expect(received.payload).toMatchObject({ model: "deepseek-v4.1-flash", stream: true, max_tokens: 4096, reasoning_effort: "low" });
     expect(received.payload.store).toBeUndefined(); expect(received.payload.prompt_cache_key).toBeUndefined();
+  } finally { server.stop(true); }
+});
+
+test('Hydrogen completes in the desktop adapter when the SSE stream ends after stop', async () => {
+  let payload: unknown;
+  const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(request) {
+    payload = validate(await request.json());
+    const frames = [
+      { delta: { role: 'assistant', content: 'KAJI_' } },
+      { delta: { content: 'HYDROGEN_OK' } },
+      { delta: {}, finish_reason: 'stop' },
+    ];
+    const events = frames.map(frame => `data: ${JSON.stringify({ model: 'gemini-4-hydrogen', choices: [{ index: 0, ...frame }] })}\n\n`);
+    return new Response(events.join(''), { headers: { 'content-type': 'text/event-stream' } });
+  } });
+  try {
+    const provider = desktopGatewayProvider('a'.repeat(64), `http://127.0.0.1:${server.port}/v1`, HYDROGEN_MODEL.id);
+    const context = normalizeContext({ messages: [{ role: 'user', content: 'Hello', timestamp: Date.now() }] });
+    const stream = await provider.streamFn(provider.model, context, {});
+    expect(await stream.result()).toMatchObject({ stopReason: 'stop', content: [{ type: 'text', text: 'KAJI_HYDROGEN_OK' }] });
+    expect(payload).toMatchObject({ model: HYDROGEN_MODEL.id, stream: true, reasoning_effort: 'high' });
   } finally { server.stop(true); }
 });
 

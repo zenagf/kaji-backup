@@ -1,6 +1,6 @@
 # Kaji model gateway
 
-The desktop calls `/v1/chat/completions` on `https://kaji-gateway.relanta.workers.dev`. The Worker uses `deepseek-v4.1-flash` through B.AI for chat and vision. Its provider credential stays in Worker secrets.
+The desktop calls `/v1/chat/completions` on `https://kaji-gateway.relanta.workers.dev`. The Worker defaults to `deepseek-v4.1-flash` through B.AI. The Gemini 4 Hydrogen (High) selection uses `ag/gemini-4-hydrogen-high` through the AIO 9router. Provider credentials stay in Worker secrets.
 
 ## Boundaries
 
@@ -27,6 +27,8 @@ bun run --cwd gateway deploy --dry-run
 For a new deployment, set `account_id` in `wrangler.jsonc`, authenticate Wrangler, and provision `BAI_API_KEY`, `GROQ_API_KEY`, and `ELEVENLABS_API_KEY` as Worker secrets. Generate a random 32-byte owner credential and store only its SHA-256 hash in `GATEWAY_TOKEN_SHA256`. Do not put provider keys in Wrangler configuration, GitHub source or a frontend environment variable. Deploy using `bun run --cwd gateway deploy`. This work does not provision or deploy provider credentials.
 
 To revoke an owner credential, replace the server's hash and provision a new runtime credential. Rotate each provider key independently. Credentials cannot be retrieved through `/health`, `/v1/capabilities`, or model tools.
+
+For Hydrogen, set `NINE_ROUTER_BASE_URL` to the AIO router's current direct HTTPS `/v1` URL and bind `NINE_ROUTER_API_KEY` as a Worker secret. `wrangler versions upload --keep-vars --var "NINE_ROUTER_BASE_URL:$routerUrl"` updates the origin and retains existing secrets. Supply `--secrets-file` from a private file when provisioning or rotating the key. Verify the gateway after deployment. If the Quick Tunnel changes, confirm the active hostname with the AIO operator before updating the binding. The two old Gemini 3.8 Flash IDs resolve to Hydrogen in saved settings and gateway requests.
 
 Set the Worker variable `DEVICE_CHAT_RESET` to `YYYY-MM-DD:<device-token SHA-256 in lowercase hex>` to restore one device's daily chat allowance on that UTC date. The next authorized chat request applies the reset and spends the first request. Each device can receive one reset per UTC day. The shared reasoning cap and the per-minute throttle still apply.
 
@@ -57,6 +59,7 @@ For explicit developer runs without the wrapper, provide `KAJI_GATEWAY_TOKEN` at
 ```powershell
 bun app/scripts/verify-model.ts --hwnd $calculatorHandle
 bun gateway/scripts/verify-live.ts
+bun gateway/scripts/verify-live.ts --hydrogen
 ```
 
 These commands make paid model requests. The first independently verifies the native action count and actual Calculator display instead of trusting the model's answer.
@@ -79,8 +82,6 @@ Titles pin `qwen/qwen3.8-27b` with temperature `0.2`, `max_completion_tokens: 80
 ElevenLabs synthesis pins `eleven_v4_turbo` and uses its Text-to-Dialogue WebSocket. It requires a Free subscription with status `free` or `active`, an unrestricted or explicitly free-compatible default voice, disabled credit overage, and an available subscription quota. The monthly ceiling is 10,000 credits, reduced when the account's remaining Free allowance is lower. Credit reservations are atomic per gateway before synthesis. No paid model, voice, fallback, or retry is used. [ElevenLabs documents the v4 Turbo WebSocket path](https://elevenlabs.io/docs/api-reference/text-to-dialogue/ttd-websocket) and [subscription status and overage fields](https://elevenlabs.io/docs/api-reference/user/subscription/get).
 
 The chat routes accept up to 3 inline image data URLs, each at most 384 KiB decoded, in a 2 MiB request. Remote image URLs are rejected. `/v1/capabilities` enables default-model vision only when `BAI_VISION_VERIFIED=deepseek-v4.1-flash`, after the live image-and-tool check. This prevents an older model's verification flag from silently enabling a replacement model.
-
-Requests from older Kaji builds that still send a retired model ID run on DeepSeek with low reasoning effort.
 
 ## Website and GitHub
 

@@ -5,7 +5,7 @@ import { Harness } from "./harness";
 import { NativeSession, type Transport } from "./native-session";
 import { desktopTools, type Executor } from './desktop-tools';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
-import { GATEWAY_MODELS, type GatewayModelId } from '../shared/models';
+import { GATEWAY_MODEL, GATEWAY_MODELS, type GatewayModelId } from '../shared/models';
 
 const NATIVE_TIMEOUT_MS = 30000;
 const MAX_INPUT_LINE = 4 * 1024 * 1024;
@@ -190,7 +190,7 @@ export class DesktopHost {
     if (this.active) { this.error(input.taskId, "Finish or stop the active task first"); return; }
     if (!validId(input.taskId) || !validId(input.conversationId) || typeof input.text !== "string" || !input.text.trim() || input.text.length > 16000
       || !validHistory(input.history) || !["guide", "assist", "agent"].includes(input.mode)) { this.error(validId(input.taskId) ? input.taskId : undefined, "Invalid task start"); return; }
-    const selectedModel = input.model ?? 'deepseek-v4.1-flash';
+    const selectedModel = input.model ?? GATEWAY_MODEL.id;
     if (!GATEWAY_MODELS.some(model => model.id === selectedModel)) { this.error(input.taskId, 'Selected model is not enabled'); return; }
     const transport = new DesktopTransport(input.taskId, this.emit, input.nativeSessionId);
     const current: ActiveTask = { taskId: input.taskId, conversationId: input.conversationId, mode: input.mode, transport, question: null, startingActions: 0, stopped: false, managed: input.hwnd === undefined && input.nativeSessionId === undefined };

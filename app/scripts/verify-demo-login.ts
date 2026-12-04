@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 // @ts-ignore Playwright is installed in the web workspace.
 import { chromium, expect, type Browser, type Page } from '../../web/node_modules/@playwright/test/index';
-import { GATEWAY_MODEL } from '../shared/models';
+import { GATEWAY_MODEL, HYDROGEN_MODEL } from '../shared/models';
 import type { RuntimeSnapshot } from '../shared/runtime';
 import { DEFAULT_SETTINGS } from '../src/gui/ipc';
 
-const [, , executable, evidenceDirectory] = process.argv;
-assert(executable, 'Usage: bun app/scripts/verify-demo-login.ts <kaji.exe> [evidence directory]');
+const [, , executable, ...args] = process.argv;
+const evidenceDirectory = args.find(arg => !arg.startsWith('--'));
+assert(executable, 'Usage: bun app/scripts/verify-demo-login.ts <kaji.exe> [evidence directory] [--hydrogen]');
 const directory = await mkdtemp(join(tmpdir(), 'kaji-sign-in-check-'));
 
 async function profile(name: string, model = DEFAULT_SETTINGS.model) {
@@ -85,11 +86,53 @@ async function liveReply(page: Page, marker: string) {
     const task = snapshot.task;
     if (task && ['error', 'blocked', 'stopped'].includes(task.phase)) throw new Error(task.message);
     return task?.phase === 'complete' && task.message.includes(marker);
-  }, { timeout: 45_000 }).toBe(true);
+  }, { timeout: 60_000 }).toBe(true);
   await expect(page.locator('.composer-notice-text')).toContainText(marker);
 }
 
-const fresh = await profile('fresh', 'ag/gemini-3.8-flash-high');
+async function modelSettings(page: Page) {
+  await page.getByRole('button', { name: 'Open Kaji', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'AI & Models', exact: true }).click();
+  const model = page.getByRole('combobox', { name: 'Model', exact: true });
+  await model.click();
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveText([GATEWAY_MODEL.label, HYDROGEN_MODEL.label]);
+  await page.keyboard.press('Escape');
+  return model;
+}
+
+if (args.includes('--hydrogen')) {
+  const localAppData = process.env.LOCALAPPDATA;
+  const existing = process.env.KAJI_GATEWAY_CREDENTIAL_PATH ?? (localAppData && join(localAppData, 'Kaji/gateway-token.dpapi'));
+  assert(existing, 'An existing Windows device login is required');
+  const migrated = await profile('hydrogen', 'ag/gemini-3.8-flash-high');
+  await copyFile(existing, migrated.credential);
+  try {
+    await verifyApp(migrated, async page => {
+      await liveReply(page, 'KAJI_HYDROGEN_OK');
+      const model = await modelSettings(page);
+      await expect(model).toHaveText(HYDROGEN_MODEL.label);
+      await expect(page.locator('#ai-service-state .service-row').first()).toContainText(HYDROGEN_MODEL.label, { timeout: 15_000 });
+      if (evidenceDirectory) {
+        await mkdir(evidenceDirectory, { recursive: true });
+        await page.screenshot({ path: join(evidenceDirectory, 'hydrogen-model.png') });
+      }
+      await model.click();
+      await page.getByRole('option', { name: GATEWAY_MODEL.label, exact: true }).click();
+      await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+      await expect.poll(async () => (await Bun.file(join(migrated.root, 'roaming/Kaji/settings.json')).json()).model).toBe(GATEWAY_MODEL.id);
+    });
+    await verifyApp(migrated, async page => {
+      await liveReply(page, 'KAJI_DEEPSEEK_OK');
+      await expect(await modelSettings(page)).toHaveText(GATEWAY_MODEL.label);
+      await expect(page.locator('#ai-service-state .service-row').first()).toContainText(GATEWAY_MODEL.label, { timeout: 15_000 });
+    });
+    console.log('PASS existing device login, migrated Hydrogen settings and live composer reply, saved DeepSeek selection and live default composer reply');
+  } finally { await unlink(migrated.credential); }
+  process.exit(0);
+}
+
+const fresh = await profile('fresh');
 await verifyApp(fresh, async page => {
   await expect(page).toHaveURL(/\/login\.html$/);
   assert.equal(await Bun.file(fresh.credential).exists(), false);
@@ -100,13 +143,9 @@ await verifyApp(fresh, async page => {
   await login(page);
   assert.match(await readFile(fresh.credential, 'utf8'), /^[a-f0-9]+$/);
   await liveReply(page, 'KAJI_DEMO_LOGIN_OK');
-  await page.getByRole('button', { name: 'Open Kaji', exact: true }).click();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('button', { name: 'AI & Models', exact: true }).click();
-  await expect(page.getByText(GATEWAY_MODEL.label, { exact: true }).first()).toBeVisible();
-  await expect(page.getByText(/Gemini/i)).toHaveCount(0);
+  await expect(await modelSettings(page)).toHaveText(GATEWAY_MODEL.label);
 });
-console.log('PASS fresh sign-in, live AI reply and migrated model settings');
+console.log('PASS fresh sign-in, live default AI reply, and model settings');
 
 const savedLogin = await readFile(fresh.credential, 'utf8');
 await verifyApp(fresh, async page => {

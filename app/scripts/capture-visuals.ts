@@ -101,7 +101,7 @@ try {
   }
   await settings.setViewportSize({ width: 1100, height: 760 });
   await settings.getByRole('button', { name: 'AI & Models', exact: true }).click();
-  await expect(settings.getByText('DeepSeek V4.1 Flash', { exact: true }).first()).toBeVisible();
+  await expect(settings.getByRole('combobox', { name: 'Model', exact: true })).toHaveText('DeepSeek V4.1 Flash');
   await settings.getByRole('button', { name: 'Permissions & Safety', exact: true }).click();
   const slider = settings.locator('#ps-autonomy-slider');
   const initial = await slider.boundingBox();

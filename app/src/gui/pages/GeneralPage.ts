@@ -1,3 +1,4 @@
+import { version } from '../../../package.json';
 import { t } from '../i18n';
 import { store } from '../store';
 import {dispatchRuntime,onRuntimeUpdate} from '../ipc';
@@ -40,7 +41,7 @@ export function renderGeneralPage(): HTMLElement {
     </div>
     <p class="settings-row-desc" data-input-error role="alert" hidden></p>
     <div class="kaji-card"><div class="settings-row">
-      <div><div class="settings-row-label">Kaji Desktop</div><div class="settings-row-desc">${t("Version 0.1.0 · Windows")}</div></div>
+      <div><div class="settings-row-label">Kaji Desktop</div><div class="settings-row-desc">${t("Version {version} · Windows", { version })}</div></div>
       <button class="btn-secondary" type="button" data-about>${t("About Kaji")}</button>
     </div></div>`;
   container.querySelector<HTMLSelectElement>('#gen-language-select')!.onchange = event => {

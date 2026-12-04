@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { DEFAULT_SETTINGS, normalizeSettings } from './ipc';
 import { getStatusLabel } from './status';
+import { HYDROGEN_MODEL } from '../../shared/models';
 
 test('settings strip removed fields before the strict native IPC boundary', () => {
   const migrated = normalizeSettings({ ...DEFAULT_SETTINGS, show_menu_subtitles: true, model: 'old model' } as typeof DEFAULT_SETTINGS);
@@ -11,8 +12,9 @@ test('settings strip removed fields before the strict native IPC boundary', () =
   expect(normalizeSettings({ confirmation_policy: 'always' as never }).confirmation_policy).toBe('auto_review');
   expect(DEFAULT_SETTINGS.confirmation_policy).toBe('auto_review');
   for (const model of ['ag/gemini-3.8-flash-medium', 'ag/gemini-3.8-flash-high']) {
-    expect(normalizeSettings({ model }).model).toBe('deepseek-v4.1-flash');
+    expect(normalizeSettings({ model }).model).toBe(HYDROGEN_MODEL.id);
   }
+  expect(normalizeSettings({ model: HYDROGEN_MODEL.id }).model).toBe(HYDROGEN_MODEL.id);
   expect(normalizeSettings({ response_language: 'English' }).response_language).toBe('English (US)');
   expect(normalizeSettings({ response_language: 'Spanish' }).response_language).toBe('Adaptive');
   expect(normalizeSettings({ recognition_language: 'English' }).recognition_language).toBe('English (US)');

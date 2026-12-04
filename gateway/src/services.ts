@@ -1,5 +1,6 @@
 import { SERVICE_LIMITS, type ServiceName, type TtsUsage } from "./budget";
-import { GATEWAY_MODEL } from '../../app/shared/models';
+import { GATEWAY_MODEL, GATEWAY_MODELS } from '../../app/shared/models';
+import { chatProvider, type ChatProviderEnv } from './chat-provider';
 
 export const STT_MODEL = "whisper-large-v3-turbo";
 export const TITLE_MODEL = "qwen/qwen3.8-27b";
@@ -13,8 +14,7 @@ const TITLE_SOURCE_LIMIT = 4000;
 const TTS_TEXT_LIMIT = 1000;
 const TTS_AUDIO_LIMIT = 2 * 1024 * 1024;
 
-export interface ServiceEnv {
-  BAI_API_KEY?: string;
+export interface ServiceEnv extends ChatProviderEnv {
   BAI_VISION_VERIFIED?: string;
   GROQ_API_KEY?: string;
   ELEVENLABS_API_KEY?: string;
@@ -348,7 +348,8 @@ async function capabilities(env: ServiceEnv, upstream: ServiceUpstream): Promise
   let sttUsage: AnyObject | null = null, titleUsage: AnyObject | null = null;
   try { [sttUsage, titleUsage] = await Promise.all([quotaStatus(env, "stt"), quotaStatus(env, "titles")]); } catch {}
   const reasoningAvailable = !!env.BAI_API_KEY && owner.remaining > 0 && !owner.busy;
-  const reasoning = { available: reasoningAvailable, model: GATEWAY_MODEL.id, models: [{ ...GATEWAY_MODEL, available: reasoningAvailable }], ...(reasoningAvailable ? {} : { reason: !env.BAI_API_KEY ? "Provider key is missing" : owner.busy ? "A request is active" : "Daily request limit reached" }), remaining: owner.remaining, resetAt: owner.resetAt };
+  const models = GATEWAY_MODELS.map(model => ({ ...model, available: !!chatProvider(model.id, env) && owner.remaining > 0 && !owner.busy }));
+  const reasoning = { available: reasoningAvailable, model: GATEWAY_MODEL.id, models, ...(reasoningAvailable ? {} : { reason: !env.BAI_API_KEY ? "Provider key is missing" : owner.busy ? "A request is active" : "Daily request limit reached" }), remaining: owner.remaining, resetAt: owner.resetAt };
   const visionAvailable=reasoningAvailable && env.BAI_VISION_VERIFIED === GATEWAY_MODEL.id;
   const vision = { available: visionAvailable, model: GATEWAY_MODEL.id, ...(!visionAvailable ? {reason:env.BAI_VISION_VERIFIED === GATEWAY_MODEL.id ? 'Reasoning service is unavailable' : 'Waiting for live image and tool verification'} : {}) };
   let groqModels = new Set<string>();

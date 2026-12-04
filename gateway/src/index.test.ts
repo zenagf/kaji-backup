@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { handle, MODEL, validate, type Env, type Upstream } from "./index";
+import { HYDROGEN_MODEL } from '../../app/shared/models';
 
 const token = "test-" + "a".repeat(40);
 const hash = new Bun.CryptoHasher("sha256").update(token).digest("hex");
@@ -7,20 +8,31 @@ const env = (): Env => ({ BAI_API_KEY: "upstream-secret", GATEWAY_TOKEN_SHA256: 
 const request = (body: unknown = { messages: [{ role: "user", content: "Hello" }] }, extra: RequestInit = {}) => new Request("https://gateway.test/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body), ...extra });
 const json: Upstream = (async () => Response.json({ choices: [{ message: { content: "Hello" } }] })) as Upstream;
 describe("gateway trust boundary", () => {
-  test('routes previously installed model presets to DeepSeek', async () => {
-    for (const effort of ['medium', 'high']) {
+  test('routes Hydrogen and both installed Gemini presets to the direct router', async () => {
+    const models = [HYDROGEN_MODEL.id, 'ag/gemini-3.8-flash-medium', 'ag/gemini-3.8-flash-high'];
+    const router = { ...env(), BAI_API_KEY: undefined, NINE_ROUTER_BASE_URL: 'https://router.test/v1/', NINE_ROUTER_API_KEY: 'router-fixture-key' };
+    for (const model of models) {
       let calls = 0;
-      const response = await handle(request({ model: `ag/gemini-3.8-flash-${effort}`, reasoning_effort: effort, messages: [{role:'user',content:'Hello'}] }), env(), async (url, init) => {
+      const response = await handle(request({ model, reasoning_effort: 'low', messages: [{role:'user',content:'Hello'}] }), router, async (url, init) => {
         calls++;
-        expect(url).toBe('https://api.b.ai/v1/chat/completions');
-        expect(new Headers(init!.headers).get('authorization')).toBe('Bearer upstream-secret');
-        expect(JSON.parse(String(init!.body))).toMatchObject({model:MODEL,reasoning_effort:'low',parallel_tool_calls:false});
+        expect(url).toBe('https://router.test/v1/chat/completions');
+        expect(new Headers(init!.headers).get('authorization')).toBe('Bearer router-fixture-key');
+        expect(JSON.parse(String(init!.body))).toMatchObject({ model: HYDROGEN_MODEL.id, reasoning_effort: 'high', stream: false, parallel_tool_calls: false });
         expect(init!.redirect).toBe('manual');
         return Response.json({choices:[{message:{content:'OK'}}]});
       });
       expect(response.status).toBe(200);
       await response.text();
       expect(calls).toBe(1);
+    }
+  });
+  test('Hydrogen fails closed for missing credentials or invalid router endpoints', async () => {
+    const body = { model: HYDROGEN_MODEL.id, messages: [{ role: 'user', content: 'Hello' }] };
+    const noFetch: Upstream = async () => { throw new Error('Provider should not be called'); };
+    expect((await handle(request(body), env(), noFetch)).status).toBe(503);
+    for (const origin of ['http://router.test/v1', 'https://user@router.test/v1', 'https://router.test/v1?q=1', 'https://router.test/v2']) {
+      const router = { ...env(), NINE_ROUTER_BASE_URL: origin, NINE_ROUTER_API_KEY: 'router-fixture-key' };
+      expect((await handle(request(body), router, noFetch)).status).toBe(503);
     }
   });
   test("requires runtime authentication and fails closed without secrets", async () => {

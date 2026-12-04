@@ -8,6 +8,7 @@ import { chromium, expect, type Browser, type Page } from '../../web/node_module
 import { DEFAULT_SETTINGS } from '../src/gui/ipc';
 import type { RuntimeAction, RuntimeSnapshot } from '../shared/runtime';
 import { nativeTargetDir } from './native-output';
+import { GATEWAY_MODELS } from '../shared/models';
 
 if (!process.argv.includes('--execute')) {
   console.log('Run with --execute on an available desktop. Opens a private test browser and uses the native composer.');
@@ -26,7 +27,7 @@ await fixture.goto(`http://127.0.0.1:${fixtureServer.port}`);
 const profile = await mkdtemp(join(tmpdir(),'kaji-review-'));
 await mkdir(join(profile,'roaming/Kaji'),{recursive:true});
 await Bun.write(join(profile,'roaming/Kaji/settings.json'),JSON.stringify({
-  ...DEFAULT_SETTINGS,model:'ag/gemini-3.8-flash-high',startup_open:'composer',theme:'dark',
+  ...DEFAULT_SETTINGS,startup_open:'composer',theme:'dark',
   permission_input:true,enable_head_control:false,voice_activation:false,voice_feedback:false,
 }));
 const probe = createServer();
@@ -86,11 +87,14 @@ try {
   await expect(composer).toHaveURL(/index\.html$/);
   await composer.getByRole('button',{name:'Settings',exact:true}).click();
   await composer.getByRole('button',{name:'AI & Models',exact:true}).click();
-  await expect(composer.getByText('DeepSeek V4.1 Flash', { exact: true }).first()).toBeVisible();
-  await expect(composer.getByText(/Gemini/)).toHaveCount(0);
+  const model = composer.getByRole('combobox', { name: 'Model', exact: true });
+  await expect(model).toHaveText(GATEWAY_MODELS[0].label);
+  await model.click();
+  await expect(composer.getByRole('listbox').getByRole('option')).toHaveText(GATEWAY_MODELS.map(model => model.label));
+  await composer.keyboard.press('Escape');
   await expect.poll(()=>composer.evaluate(()=>(window as any).__TAURI_INTERNALS__.invoke('gui_get_settings')).then((settings:any)=>settings.model)).toBe(DEFAULT_SETTINGS.model);
   await composer.screenshot({path:resolve('app/verification/screenshots/native-model-picker.png')});
-  const report={passed:true,time:new Date().toISOString(),...(!pickerOnly?{newTabNoApproval:true,newTabOpenedOnce:true,criticalActionBlocked:true,rejectedActionNotExecuted:true}:{}),modelMigrated:true,model:DEFAULT_SETTINGS.model};
+  const report={passed:true,time:new Date().toISOString(),...(!pickerOnly?{newTabNoApproval:true,newTabOpenedOnce:true,criticalActionBlocked:true,rejectedActionNotExecuted:true}:{}),model:DEFAULT_SETTINGS.model};
   await writeFile(resolve(`app/verification/${pickerOnly?'model-picker':'review'}-live.json`),JSON.stringify(report,null,2));
   console.log(JSON.stringify(report));
 } catch(error) {

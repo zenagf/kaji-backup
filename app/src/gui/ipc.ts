@@ -4,7 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppSettings, EngineGuiStatus } from './types';
 import type { ConversationRecord, ConversationSummary, RuntimeAction, RuntimeSnapshot } from '../../shared/runtime';
 import { RUNTIME_UPDATE_EVENT } from '../../shared/runtime';
-import { GATEWAY_MODEL } from '../../shared/models';
+import { GATEWAY_MODEL, resolveGatewayModel } from '../../shared/models';
 import { statusFromRuntime } from './status';
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -106,7 +106,7 @@ export function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
   return {
     ...DEFAULT_SETTINGS,
     ...knownFields,
-    model: GATEWAY_MODEL.id,
+    model: resolveGatewayModel(settings.model)?.id ?? GATEWAY_MODEL.id,
     confirmation_policy: settings.confirmation_policy === 'full_access' ? 'full_access' : 'auto_review',
     language: normalizeLanguage(settings.language ?? DEFAULT_SETTINGS.language),
     recognition_language: normalizeLanguage(settings.recognition_language ?? DEFAULT_SETTINGS.recognition_language),

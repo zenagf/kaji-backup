@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "kaji-gateway",
-  "main": "src/index.ts",
+  "main": "src/worker.ts",
   "account_id": "8b6649a3d7a9cd8ef3547a9cae94257a",
   "compatibility_date": "2026-11-02",
   "compatibility_flags": ["enable_request_signal"],
