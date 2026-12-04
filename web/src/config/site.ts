@@ -1,4 +1,4 @@
-const windowsVersion = '0.1.7';
+const windowsVersion = '0.1.8';
 
 export const site = {
   name: 'Kaji',

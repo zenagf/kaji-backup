@@ -139,7 +139,7 @@ await check('download buttons lead to the published Windows installer', async ()
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/download\/?$/);
   await expect(page.getByRole('link', { name: 'Download installer' })).toHaveAttribute(
-    'href', /^https:\/\/[^/]+\.public\.blob\.vercel-storage\.com\/windows\/v0\.1\.7\/Kaji-0\.1\.7-x64-setup\.exe$/,
+    'href', /^https:\/\/[^/]+\.public\.blob\.vercel-storage\.com\/windows\/v0\.1\.8\/Kaji-0\.1\.8-x64-setup\.exe$/,
   );
   await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'GitHub' }))
     .toHaveAttribute('href', 'https://github.com/zenagf/kaji-backup');
